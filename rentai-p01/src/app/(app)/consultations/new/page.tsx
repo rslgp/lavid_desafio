@@ -130,7 +130,10 @@ export default function NewConsultationPage() {
               <Typography variant="subtitle2" sx={{ mb: 1 }}>
                 Documento de apoio (PDF, PNG ou JPEG)
               </Typography>
-              <UploadDropzone onValidated={setUpload} />
+              <UploadDropzone
+                onValidated={setUpload}
+                onCleared={() => setUpload(null)}
+              />
               {touched && errors.upload && (
                 <Typography variant="caption" color="error" sx={{ mt: 1, display: 'block' }}>
                   {errors.upload}

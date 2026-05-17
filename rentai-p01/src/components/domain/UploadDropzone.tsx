@@ -1,7 +1,8 @@
 'use client';
 import * as React from 'react';
-import { Box, Button, Typography, LinearProgress, Alert, Stack } from '@mui/material';
+import { Box, Button, Typography, LinearProgress, Alert, Stack, IconButton, Tooltip } from '@mui/material';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
+import CloseIcon from '@mui/icons-material/Close';
 import { ScoreBadge } from './ScoreBadge';
 
 export interface ValidatedUpload {
@@ -17,14 +18,34 @@ export interface ValidatedUpload {
 
 export function UploadDropzone({
   onValidated,
+  onCleared,
 }: {
   onValidated: (u: ValidatedUpload) => void;
+  /**
+   * Called when the user explicitly removes a previously validated upload
+   * (button "Remover"). Parents that hold the validated upload in their own
+   * state should clear it here so the form-level submit guard re-engages.
+   * The staged sidecar on the server is left in place; pruneStagingOrphans()
+   * removes it at boot after UPLOAD_ORPHAN_TTL_MS (24h default) — no signed
+   * uploadKey can be reused without the client-side state anyway.
+   */
+  onCleared?: () => void;
 }) {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<{ message: string; score?: number; threshold?: number } | null>(null);
   const [last, setLast] = React.useState<ValidatedUpload | null>(null);
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
+
+  function clear() {
+    setLast(null);
+    setError(null);
+    // Reset the native input so that picking the SAME file path after a
+    // clear still fires onChange (browsers skip the event when the value
+    // hasn't changed).
+    if (inputRef.current) inputRef.current.value = '';
+    onCleared?.();
+  }
 
   async function upload(file: File) {
     setBusy(true);
@@ -128,8 +149,25 @@ export function UploadDropzone({
       </Box>
 
       {last && (
-        <Alert severity="success" role="status" sx={{ alignItems: 'center' }}>
-          <Stack direction="row" spacing={1} alignItems="center">
+        <Alert
+          severity="success"
+          role="status"
+          sx={{ alignItems: 'center' }}
+          action={
+            <Tooltip title="Remover este anexo">
+              <IconButton
+                aria-label="Remover anexo"
+                size="small"
+                color="inherit"
+                onClick={clear}
+                disabled={busy}
+              >
+                <CloseIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          }
+        >
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
             <span>
               <strong>{last.filename}</strong> aceito.
             </span>
@@ -144,7 +182,23 @@ export function UploadDropzone({
       )}
 
       {error && (
-        <Alert severity="error" role="alert">
+        <Alert
+          severity="error"
+          role="alert"
+          action={
+            <Tooltip title="Dispensar mensagem">
+              <IconButton
+                aria-label="Dispensar mensagem de erro"
+                size="small"
+                color="inherit"
+                onClick={() => setError(null)}
+                disabled={busy}
+              >
+                <CloseIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          }
+        >
           {error.message}
           {error.score !== undefined && error.threshold !== undefined && (
             <Box component="span" sx={{ ml: 1, fontFamily: 'monospace' }}>
