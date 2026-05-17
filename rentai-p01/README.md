@@ -158,12 +158,21 @@ Solicitante OU Especialista. Para Especialista, exige ≥1 especialidade.
 Em produção, contas de Especialista exigiriam verificação adicional de
 conselho profissional (ver §5 e `docs/threat-model.md` §4).
 
+**PDFs prontos para a demo** ficam em [`samples/`](samples/) — gerados por
+`pnpm tsx scripts/build-samples.ts` (idempotente) e checados pelo mock via
+`pnpm tsx scripts/verify-samples.ts`:
+
+| Arquivo                                                      | Score mock | Veredito  |
+|--------------------------------------------------------------|------------|-----------|
+| [`samples/exame-laudo-cardio.pdf`](samples/exame-laudo-cardio.pdf) | ~0.98 | **ACEITO** |
+| [`samples/foto-selfie-aleatoria.pdf`](samples/foto-selfie-aleatoria.pdf) | ~0.43 | **REJEITADO** |
+
 1. **Solicitante** — login `solic1@aps.local` / `rentai123` → clique **Nova Teleconsultoria**.
-2. Preencha o formulário; arraste um PDF chamado `laudo-cardio.pdf` (qualquer PDF; o nome
-   ativa a heurística mock e gera score ~0.95).
+2. Preencha o formulário; arraste [`samples/exame-laudo-cardio.pdf`](samples/exame-laudo-cardio.pdf)
+   (o nome ativa a heurística mock e gera score ~0.98).
 3. Submeta → redireciona para a tela de detalhes (status **Pendente**).
-4. **Demo de rejeição**: tente de novo com um arquivo chamado `foto-aleatoria.jpg`
-   (qualquer JPG/PNG) — o backend rejeita com 422 e exibe o score na UI.
+4. **Demo de rejeição**: tente de novo com [`samples/foto-selfie-aleatoria.pdf`](samples/foto-selfie-aleatoria.pdf)
+   — o backend rejeita com 422 e exibe o score (~0.43) na UI.
 5. Abra uma 2ª janela anônima e logue como **Especialista** `esp.cardio@hospital.local` / `rentai123`.
 6. No dashboard, a nova consulta aparece como **Pendente**. Clique **Ver detalhes**.
    A consulta segue Pendente — sem mutação de estado em GET. Clique **Atribuir a mim**
