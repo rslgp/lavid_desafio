@@ -1,0 +1,35 @@
+# Repo-level ignores (parent of rentai-p01/).
+# rentai-p01/ has its own .gitignore for app-specific paths.
+
+# Archives + binaries that shouldn't be in source control
+*.zip
+*.tar
+*.tar.gz
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node — anywhere in the tree
+**/node_modules/
+**/.next/
+**/out/
+
+# App data — anywhere in the tree
+**/data/*.db
+**/data/*.db-*
+**/uploads/
+**/.verify/
+**/.env
+**/.env.local
+**/.env.*.local
+
+# Build artifacts
+**/*.tsbuildinfo
+**/.swc/
+**/coverage/
+
+# Logs
+**/*.log

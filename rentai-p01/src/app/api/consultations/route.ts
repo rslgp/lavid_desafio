@@ -3,7 +3,7 @@ import { requireRole, requireSession } from '@/lib/auth';
 import { listQuerySchema, newConsultationSchema } from '@/lib/validation/schemas';
 import { createConsultation, listConsultationsFor } from '@/lib/repository';
 import { uuid } from '@/lib/db';
-import { promoteStaged } from '@/lib/uploads';
+import { promoteStaged, discardAttachment } from '@/lib/uploads';
 import { ERR, toResponse } from '@/lib/errors';
 
 export const runtime = 'nodejs';
@@ -43,34 +43,45 @@ export async function POST(req: NextRequest) {
         uploadKey: ['anexo não encontrado, expirado ou adulterado — refaça o upload'],
       });
     }
-    if (promoted.validation.score < promoted.validation.threshold) {
-      throw ERR.aiRejected(promoted.validation.score, promoted.validation.threshold);
-    }
+    // promoteStaged already moved the blob into uploads/attachments and
+    // dropped the staging meta. From here on, ANY failure must roll back
+    // the rename — otherwise we leak an attachment file with no
+    // consultation row owning it, and pruneStagingOrphans intentionally
+    // never touches the attachments dir.
+    try {
+      if (promoted.validation.score < promoted.validation.threshold) {
+        throw ERR.aiRejected(promoted.validation.score, promoted.validation.threshold);
+      }
 
-    createConsultation({
-      id: consultId,
-      requesterId: user.id,
-      patientLabel: parsed.data.patientLabel,
-      patientBirthdate: parsed.data.patientBirthdate,
-      specialty: parsed.data.specialty,
-      hypothesis: parsed.data.hypothesis,
-      clinicalHistory: parsed.data.clinicalHistory,
-      attachment: {
-        filename: promoted.filename,
-        storagePath: promoted.storagePath,
-        mime: promoted.mime,
-        sizeBytes: promoted.sizeBytes,
-        sha256: promoted.sha256,
-      },
-      aiValidation: {
-        score: promoted.validation.score,
-        thresholdApplied: promoted.validation.threshold,
-        provider: promoted.validation.provider,
-        providerVersion: promoted.validation.providerVersion,
-        accepted: promoted.validation.score >= promoted.validation.threshold,
-        raw: promoted.validation.raw,
-      },
-    });
+      createConsultation({
+        id: consultId,
+        requesterId: user.id,
+        patientLabel: parsed.data.patientLabel,
+        patientBirthdate: parsed.data.patientBirthdate,
+        specialty: parsed.data.specialty,
+        hypothesis: parsed.data.hypothesis,
+        clinicalHistory: parsed.data.clinicalHistory,
+        attachment: {
+          filename: promoted.filename,
+          storagePath: promoted.storagePath,
+          mime: promoted.mime,
+          sizeBytes: promoted.sizeBytes,
+          sha256: promoted.sha256,
+        },
+        aiValidation: {
+          score: promoted.validation.score,
+          thresholdApplied: promoted.validation.threshold,
+          provider: promoted.validation.provider,
+          providerVersion: promoted.validation.providerVersion,
+          accepted: promoted.validation.score >= promoted.validation.threshold,
+          raw: promoted.validation.raw,
+          validatedAt: promoted.validation.validatedAt,
+        },
+      });
+    } catch (e) {
+      await discardAttachment(promoted.storagePath).catch(() => {});
+      throw e;
+    }
 
     return NextResponse.json({ id: consultId }, { status: 201 });
   } catch (e) {

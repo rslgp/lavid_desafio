@@ -1,48 +1,58 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireRole } from '@/lib/auth';
-import { getConsultationDetail, transitionStatus } from '@/lib/repository';
+import { getConsultationDetail, getRequesterIdOf, transitionStatus, TransitionError } from '@/lib/repository';
 import { ERR, toResponse } from '@/lib/errors';
 import { bus } from '@/lib/realtime/event-bus';
 
 export const runtime = 'nodejs';
 
 // Explicit assignment: ESPECIALISTA takes a PENDENTE consult.
-// Idempotent for the same user (returns 200 + current detail if already assigned to them);
-// 409 if assigned to a different ESPECIALISTA.
+// Idempotent for the same user; 409 if already assigned to a different one.
+// All preconditions are checked inside the same atomic transaction as the
+// UPDATE — no TOCTOU window between "looks PENDENTE" and "becomes EM_ANDAMENTO".
 export async function POST(_req: NextRequest, { params }: { params: { id: string } }) {
   try {
     const user = await requireRole('ESPECIALISTA');
-    const detail = getConsultationDetail(params.id, user);
-    if (!detail) throw ERR.notFound();
-
-    if (detail.assignee?.id === user.id && detail.status === 'EM_ANDAMENTO') {
-      return NextResponse.json({ ok: true, alreadyAssigned: true });
-    }
-    if (detail.assignee && detail.assignee.id !== user.id) {
-      throw ERR.conflictStatus('Consulta já atribuída a outro especialista.');
-    }
-    if (detail.status !== 'PENDENTE') {
-      throw ERR.conflictStatus();
-    }
 
     try {
       transitionStatus({
-        consultationId: detail.id,
+        consultationId: params.id,
         to: 'EM_ANDAMENTO',
         actorId: user.id,
         assigneeId: user.id,
         reason: 'atribuído pelo especialista',
+        expectedFromStatus: 'PENDENTE',
+        expectedAssigneeId: 'none',
       });
-    } catch (e: any) {
-      if (e?.code === 'invalid_transition') throw ERR.conflictStatus();
+    } catch (e) {
+      if (e instanceof TransitionError) {
+        if (e.code === 'not_found') throw ERR.notFound();
+        // Idempotency: if the SAME user has already taken it, return success.
+        if (
+          e.code === 'expected_status_mismatch' &&
+          e.current === 'EM_ANDAMENTO' &&
+          e.currentAssigneeId === user.id
+        ) {
+          return NextResponse.json({ ok: true, alreadyAssigned: true });
+        }
+        if (e.code === 'already_assigned') {
+          throw ERR.conflictStatus('Consulta já atribuída a outro especialista.');
+        }
+        throw ERR.conflictStatus();
+      }
       throw e;
     }
 
-    bus.publish(detail.requester.id, {
-      type: 'consultation.updated',
-      consultationId: detail.id,
-      at: new Date().toISOString(),
-    });
+    // Notify the requester. getRequesterIdOf is cheap and avoids loading the
+    // full detail just for one id.
+    const requesterId = getRequesterIdOf(params.id);
+    if (requesterId) {
+      bus.publish(requesterId, {
+        type: 'consultation.updated',
+        consultationId: params.id,
+        at: new Date().toISOString(),
+      });
+    }
     return NextResponse.json({ ok: true });
   } catch (e) {
     return toResponse(e);

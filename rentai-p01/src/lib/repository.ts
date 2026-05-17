@@ -156,6 +156,12 @@ export interface CreateConsultArgs {
     providerVersion: string;
     accepted: boolean;
     raw: unknown;
+    // ISO-8601 instant the AI returned its verdict. Persisted explicitly
+    // (instead of relying on the SQL datetime('now') default) so the
+    // audit trail records when the AI actually ran — not when the
+    // consultation row was created, which can be hours later via the
+    // staging window. DESAFIO §2.4.
+    validatedAt: string;
   };
 }
 
@@ -187,8 +193,8 @@ export function createConsultation(args: CreateConsultArgs): string {
       args.attachment.sha256,
     );
     db.prepare(
-      `INSERT INTO ai_validations (id, consultation_id, score, threshold_applied, provider, provider_version, accepted, raw_response_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO ai_validations (id, consultation_id, score, threshold_applied, provider, provider_version, accepted, raw_response_json, validated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       uuid(),
       consultId,
@@ -198,6 +204,7 @@ export function createConsultation(args: CreateConsultArgs): string {
       args.aiValidation.providerVersion,
       args.aiValidation.accepted ? 1 : 0,
       JSON.stringify(args.aiValidation.raw),
+      args.aiValidation.validatedAt,
     );
     db.prepare(
       `INSERT INTO status_events (id, consultation_id, from_status, to_status, actor_id, reason)
@@ -223,8 +230,21 @@ export function getConsultationDetail(
     .get(id) as any;
   if (!row) return null;
 
-  // visibility: solicitante sees only their own; especialista sees pending + their assigned
+  // Visibility mirrors the list query (listConsultationsFor):
+  //   SOLICITANTE → only their own consultations.
+  //   ESPECIALISTA → consultations assigned to them, plus PENDENTE (unclaimed).
+  // Without the ESPECIALISTA branch, any logged-in specialist could read any
+  // other specialist's consultations — including completed/cancelled ones with
+  // full PII (hypothesis, history, attachment metadata) — by guessing the
+  // UUID. Same IDOR exposed via /pdf and /status.
   if (viewer.role === 'SOLICITANTE' && row.requester_id !== viewer.id) return null;
+  if (
+    viewer.role === 'ESPECIALISTA' &&
+    row.assignee_id !== viewer.id &&
+    row.status !== 'PENDENTE'
+  ) {
+    return null;
+  }
 
   const attachment = db
     .prepare('SELECT filename, mime, size_bytes, sha256 FROM attachments WHERE consultation_id = ?')
@@ -322,22 +342,89 @@ export function canTransition(from: Status, to: Status): boolean {
   return VALID_TRANSITIONS[from].includes(to);
 }
 
+export class TransitionError extends Error {
+  constructor(
+    public readonly code:
+      | 'not_found'
+      | 'invalid_transition'
+      | 'already_assigned'
+      | 'expected_status_mismatch',
+    message: string,
+    public readonly current?: Status,
+    public readonly currentAssigneeId?: string | null,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Atomic status transition with TOCTOU protection.
+ *
+ * The previous version SELECTed the current status outside the transaction,
+ * then validated it, then ran the UPDATE in a tx — two concurrent requests
+ * could both pass the guard and step on each other (e.g., a second
+ * /assign succeeding after the first had already moved the row to
+ * EM_ANDAMENTO). Now SELECT + guard + UPDATE + INSERT INTO status_events
+ * all live inside one immediate transaction; SQLite's WAL serializes
+ * writers so a racing transition will see the post-commit state and fail
+ * cleanly with `invalid_transition`.
+ *
+ * Optional guards let callers express their pre-conditions declaratively:
+ *   - expectedFromStatus: refuse if current row status != this value
+ *   - expectedAssigneeId: 'none' (must be null) | string (must equal)
+ *                        | undefined (no check)
+ */
 export function transitionStatus(args: {
   consultationId: string;
   to: Status;
   actorId: string;
   assigneeId?: string | null;
   reason?: string;
+  expectedFromStatus?: Status;
+  expectedAssigneeId?: 'none' | string;
 }): { from: Status; to: Status } {
-  const row = db
-    .prepare('SELECT status FROM consultations WHERE id = ?')
-    .get(args.consultationId) as { status: Status } | undefined;
-  if (!row) throw new Error('consultation not found');
-  const from = row.status;
-  if (!canTransition(from, args.to))
-    throw Object.assign(new Error('invalid transition'), { code: 'invalid_transition', from, to: args.to });
-
+  let from: Status = 'PENDENTE';
   const tx = db.transaction(() => {
+    const row = db
+      .prepare('SELECT status, assignee_id FROM consultations WHERE id = ?')
+      .get(args.consultationId) as
+      | { status: Status; assignee_id: string | null }
+      | undefined;
+    if (!row) throw new TransitionError('not_found', 'consultation not found');
+
+    from = row.status;
+
+    if (args.expectedFromStatus && row.status !== args.expectedFromStatus) {
+      throw new TransitionError(
+        'expected_status_mismatch',
+        `expected ${args.expectedFromStatus}, found ${row.status}`,
+        row.status,
+        row.assignee_id,
+      );
+    }
+    if (args.expectedAssigneeId !== undefined) {
+      const expectsNone = args.expectedAssigneeId === 'none';
+      const ok = expectsNone
+        ? row.assignee_id === null
+        : row.assignee_id === args.expectedAssigneeId;
+      if (!ok) {
+        throw new TransitionError(
+          'already_assigned',
+          'assignee precondition failed',
+          row.status,
+          row.assignee_id,
+        );
+      }
+    }
+    if (!canTransition(row.status, args.to)) {
+      throw new TransitionError(
+        'invalid_transition',
+        `cannot move from ${row.status} to ${args.to}`,
+        row.status,
+        row.assignee_id,
+      );
+    }
+
     if (args.assigneeId !== undefined) {
       db.prepare(
         `UPDATE consultations SET status = ?, assignee_id = ?, updated_at = datetime('now') WHERE id = ?`,
@@ -350,9 +437,11 @@ export function transitionStatus(args: {
     db.prepare(
       `INSERT INTO status_events (id, consultation_id, from_status, to_status, actor_id, reason)
        VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(uuid(), args.consultationId, from, args.to, args.actorId, args.reason ?? null);
+    ).run(uuid(), args.consultationId, row.status, args.to, args.actorId, args.reason ?? null);
   });
-  tx();
+  // better-sqlite3: .immediate() opens a write transaction up-front, preventing
+  // a sneaky reader→writer upgrade deadlock if two requests interleave.
+  tx.immediate();
   return { from, to: args.to };
 }
 
@@ -383,7 +472,11 @@ export function createParecerAndClose(args: {
        VALUES (?, ?, 'EM_ANDAMENTO', 'CONCLUIDA', ?, 'parecer registrado')`,
     ).run(uuid(), args.consultationId, args.authorId);
   });
-  tx();
+  // .immediate() acquires a write lock at the start of the tx (same fix as
+  // transitionStatus). Without it, two parallel POST /pareceres from the
+  // same assignee can both pass the SELECT guard before either reaches the
+  // UPDATE, producing two pareceres + two CONCLUIDA status_events.
+  tx.immediate();
   return { parecerId };
 }
 

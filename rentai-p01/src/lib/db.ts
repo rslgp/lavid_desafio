@@ -35,10 +35,12 @@ function migrate(db: Database.Database): void {
       assignee_id        TEXT REFERENCES users(id),
       patient_label      TEXT NOT NULL,
       patient_birthdate  TEXT NOT NULL,
-      specialty          TEXT NOT NULL,
+      specialty          TEXT NOT NULL
+                         CHECK (specialty IN ('CARDIOLOGIA','CIRURGIA_ROBOTICA','ODONTOLOGIA','DOENCAS_RARAS','OXIGENOTERAPIA')),
       hypothesis         TEXT NOT NULL,
       clinical_history   TEXT NOT NULL,
-      status             TEXT NOT NULL DEFAULT 'PENDENTE',
+      status             TEXT NOT NULL DEFAULT 'PENDENTE'
+                         CHECK (status IN ('PENDENTE','EM_ANDAMENTO','CONCLUIDA','CANCELADA')),
       created_at         TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at         TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -81,8 +83,10 @@ function migrate(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS status_events (
       id              TEXT PRIMARY KEY,
       consultation_id TEXT NOT NULL REFERENCES consultations(id) ON DELETE CASCADE,
-      from_status     TEXT,
-      to_status       TEXT NOT NULL,
+      from_status     TEXT
+                      CHECK (from_status IS NULL OR from_status IN ('PENDENTE','EM_ANDAMENTO','CONCLUIDA','CANCELADA')),
+      to_status       TEXT NOT NULL
+                      CHECK (to_status IN ('PENDENTE','EM_ANDAMENTO','CONCLUIDA','CANCELADA')),
       actor_id        TEXT NOT NULL REFERENCES users(id),
       reason          TEXT,
       at              TEXT NOT NULL DEFAULT (datetime('now'))

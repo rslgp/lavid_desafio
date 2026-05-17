@@ -66,9 +66,22 @@ export class OpenAiClassifier implements DocumentClassifierProvider {
       const json: any = await res.json();
       const text: string = json?.choices?.[0]?.message?.content ?? '{}';
       const verdict = JSON.parse(text) as OpenAIVerdict;
-      const score = verdict.is_clinical
-        ? Math.min(1, Math.max(0, verdict.confidence))
-        : Math.min(0.49, Math.max(0, verdict.confidence));
+
+      // The OpenAI response is JSON the model produced — it can omit
+      // `confidence`, send a string ("high"), or send null. Coerce
+      // defensively; if we can't recover a usable number, surface the
+      // provider as unavailable rather than letting NaN propagate into
+      // the rejection message the user sees (DESAFIO §2.4: the score
+      // must be displayed — NaN is not a score).
+      const rawConfidence = Number(verdict?.confidence);
+      if (!Number.isFinite(rawConfidence)) {
+        throw new ClassifierProviderError(
+          this.name,
+          new Error('verdict missing numeric confidence'),
+        );
+      }
+      const clamped = Math.min(1, Math.max(0, rawConfidence));
+      const score = verdict.is_clinical ? clamped : Math.min(0.49, clamped);
       return {
         score: Number(score.toFixed(4)),
         provider: this.name,

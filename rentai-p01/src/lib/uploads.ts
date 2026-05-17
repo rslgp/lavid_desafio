@@ -25,6 +25,35 @@ export const ALLOWED_MIMES = new Set<string>([
   'image/jpeg',
 ]);
 
+/**
+ * Magic-byte sniff for the three allowlisted media types. Returns the
+ * canonical MIME on match, or null if the bytes do not start with a
+ * known signature. CWE-345 / CWE-434 defense: never trust the
+ * browser-supplied `file.type`.
+ *
+ * Signatures:
+ *   %PDF-                       → application/pdf  (PDF 1.x / 2.x)
+ *   89 50 4E 47 0D 0A 1A 0A     → image/png        (RFC 2083)
+ *   FF D8 FF                    → image/jpeg       (JFIF / EXIF / SPIFF)
+ */
+export function sniffMime(bytes: Buffer): string | null {
+  if (bytes.length < 4) return null;
+  if (bytes.length >= 5 && bytes.subarray(0, 5).toString('latin1') === '%PDF-') {
+    return 'application/pdf';
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  return null;
+}
+
 let ensured = false;
 async function ensureDirs(): Promise<void> {
   if (ensured) return;
@@ -39,6 +68,12 @@ export interface SignedValidation {
   provider: string;
   providerVersion: string;
   raw: unknown;
+  // ISO-8601 instant the AI provider returned its verdict. Captured at the
+  // /uploads/validate moment (not at consultation create), so the audit
+  // trail records WHEN the AI actually ran — not when the user clicked
+  // submit, which can be minutes/hours later. DESAFIO §2.4 ("timestamp"
+  // as part of the validation result).
+  validatedAt: string;
 }
 
 export interface StagedUpload {
@@ -74,10 +109,34 @@ function attachmentBlob(consultationId: string, filename: string): string {
   return path.join(ATTACHMENT_DIR, `${consultationId}-${safeName(filename)}`);
 }
 
+// Defense-in-depth twin of the same guard in src/lib/auth.ts. Without a
+// real JWT_SECRET an attacker who knows the public dev fallback can mint
+// a sidecar with any score they want, bypassing the entire AI validation
+// gate (the headline feature). Fail closed at module load in production
+// so a misconfigured deploy crashes loudly instead of silently accepting
+// forged sidecars. CWE-798.
+//
+// Exception: NEXT_PHASE=phase-production-build means Next is importing
+// every route during `next build` with NODE_ENV=production and no .env
+// loaded (platform secrets arrive at runtime). Refusing here would
+// permanently break `pnpm build`; the real production check still fires
+// the first time a route handler is invoked, since the secret is read
+// fresh by getSigningSecret() at call time.
+const SIGNING_RAW = process.env.JWT_SECRET;
+const IS_BUILD_PHASE = process.env.NEXT_PHASE === 'phase-production-build';
+if (
+  !SIGNING_RAW &&
+  process.env.NODE_ENV === 'production' &&
+  !IS_BUILD_PHASE
+) {
+  throw new Error('JWT_SECRET is required in production (uploads HMAC).');
+}
 function getSigningSecret(): Buffer {
-  return Buffer.from(
-    process.env.JWT_SECRET || 'dev-secret-change-me-min-32-characters-long',
-  );
+  // Re-read env at call time. In the build-phase exception above we may
+  // have started without a secret; by the time a request actually flows
+  // through stageUpload/promoteStaged, the platform has injected it.
+  const live = process.env.JWT_SECRET || 'dev-secret-change-me-min-32-characters-long';
+  return Buffer.from(live);
 }
 
 function signMeta(input: {
@@ -87,7 +146,11 @@ function signMeta(input: {
   threshold: number;
   provider: string;
   providerVersion: string;
+  validatedAt: string;
 }): string {
+  // validatedAt is included in the signed payload so an attacker who
+  // could read the staging dir cannot rewrite the timestamp without
+  // invalidating the HMAC. Persona: secure_design_principles.assume_breach.
   const payload = [
     input.key,
     input.sha256,
@@ -95,6 +158,7 @@ function signMeta(input: {
     input.threshold.toFixed(6),
     input.provider,
     input.providerVersion,
+    input.validatedAt,
   ].join('|');
   return crypto.createHmac('sha256', getSigningSecret()).update(payload).digest('hex');
 }
@@ -122,6 +186,7 @@ export async function stageUpload(
     provider: validation.provider,
     providerVersion: validation.providerVersion,
     raw: validation.raw,
+    validatedAt: validation.validatedAt,
     signature: signMeta({
       key,
       sha256,
@@ -129,6 +194,7 @@ export async function stageUpload(
       threshold: validation.threshold,
       provider: validation.provider,
       providerVersion: validation.providerVersion,
+      validatedAt: validation.validatedAt,
     }),
   };
   await fs.writeFile(stagingMeta(key), JSON.stringify(meta), 'utf8');
@@ -168,6 +234,11 @@ export async function promoteStaged(
     return null;
   }
 
+  // validatedAt is part of the signed payload (BB-016). Sidecars from
+  // before this change lack it and will fail verification cleanly — the
+  // user re-uploads. Staging TTL is 24h so the transitional window
+  // closes by itself; no migration needed.
+  if (typeof meta.validatedAt !== 'string') return null;
   const expected = signMeta({
     key,
     sha256: meta.sha256,
@@ -175,6 +246,7 @@ export async function promoteStaged(
     threshold: meta.threshold,
     provider: meta.provider,
     providerVersion: meta.providerVersion,
+    validatedAt: meta.validatedAt,
   });
   const a = Buffer.from(meta.signature, 'hex');
   const b = Buffer.from(expected, 'hex');
@@ -214,8 +286,23 @@ export async function promoteStaged(
       provider: meta.provider,
       providerVersion: meta.providerVersion,
       raw: meta.raw,
+      validatedAt: meta.validatedAt,
     },
   };
+}
+
+/**
+ * Roll back a promoted attachment when the surrounding consultation
+ * create fails after the blob has already been moved into permanent
+ * storage. Guarded so a misuse can't wipe arbitrary paths: we only
+ * touch files that sit inside ATTACHMENT_DIR.
+ */
+export async function discardAttachment(storagePath: string): Promise<void> {
+  const resolved = path.resolve(storagePath);
+  const root = path.resolve(ATTACHMENT_DIR);
+  const rel = path.relative(root, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return;
+  await fs.rm(resolved, { force: true });
 }
 
 /**

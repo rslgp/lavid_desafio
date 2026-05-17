@@ -1,0 +1,38 @@
+# docker-compose.yml — alternativa de boot do zero (DESAFIO §3 step 2)
+# -----------------------------------------------------------------------------
+# Uso:
+#   cp .env.example .env
+#   docker compose up --build
+#   # Em outro terminal:
+#   docker compose exec app pnpm db:seed
+#
+# Justificativa: o MVP roda sem Docker (pnpm dev é suficiente). Este compose
+# está aqui para avaliadores que preferem isolamento de runtime. Não há
+# serviço de banco: better-sqlite3 grava no volume `./data` montado.
+# -----------------------------------------------------------------------------
+version: "3.9"
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rentai-p01:dev
+    container_name: rentai-app
+    env_file: .env
+    environment:
+      - NODE_ENV=development
+      - PORT=3000
+      - DATABASE_FILE=/data/rentai.db
+      - UPLOAD_DIR=/uploads
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+      - ./uploads:/uploads
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

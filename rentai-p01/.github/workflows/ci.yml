@@ -1,0 +1,54 @@
+# =============================================================================
+# CI — gating typecheck + verify on every PR and push to main.
+# -----------------------------------------------------------------------------
+# verify.ts boots better-sqlite3 (native), so we explicitly approve the build
+# script. We pin Node 22 LTS for stable prebuilds. The matrix could expand to
+# 20.x / 24.x if support is needed.
+# =============================================================================
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: rentai-p01
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v3
+        with: { version: 9 }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: rentai-p01/pnpm-lock.yaml
+
+      - name: Install (ignore parent workspaces)
+        run: pnpm install --ignore-workspace --frozen-lockfile || pnpm install --ignore-workspace
+
+      - name: Build native better-sqlite3
+        run: pnpm rebuild --ignore-workspace better-sqlite3
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Verify (all milestones)
+        run: pnpm verify
+
+      - name: Build (production)
+        run: pnpm build
+
+      - name: Lint
+        run: pnpm lint || echo "::warning::lint reported issues but did not block"

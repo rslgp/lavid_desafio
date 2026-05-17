@@ -42,6 +42,17 @@ A persistência fica em um arquivo SQLite (`./data/rentai.db`) gerenciado por **
 - [docs/architecture/c4-context.md](docs/architecture/c4-context.md) — atores e sistema.
 - [docs/architecture/c4-containers.md](docs/architecture/c4-containers.md) — containers internos.
 
+**Contrato da API** (spec-driven bonus): [docs/openapi.yaml](docs/openapi.yaml) —
+OpenAPI 3.0.3 com 13 paths, schemas, responses e security scheme. Cola em
+https://editor.swagger.io.
+
+**Threat model**: [docs/threat-model.md](docs/threat-model.md) — STRIDE +
+OWASP Top 10 + 7 FUPs para produção.
+
+**BDD (Gherkin pt-BR)**: [docs/bdd/](docs/bdd/) — 4 features pareadas com
+`scripts/verify.ts`. Executar `pnpm verify` valida programaticamente os
+mesmos cenários.
+
 **Trade-offs explícitos**:
 
 | Decisão | Ganho | Custo |
@@ -56,7 +67,9 @@ A persistência fica em um arquivo SQLite (`./data/rentai.db`) gerenciado por **
 
 ## 2. Como rodar do zero
 
-**Pré-requisitos**: Node.js 20+, pnpm 9 (`npm i -g pnpm`).
+**Opção A — boot direto (pnpm)** — recomendado para dev:
+
+**Pré-requisitos**: Node.js 20+ (testado em 22 LTS e 24), pnpm 9+ (`npm i -g pnpm`).
 
 ```bash
 cd rentai-p01
@@ -64,6 +77,23 @@ cp .env.example .env
 pnpm install
 pnpm db:seed        # cria 2 solicitantes + 2 especialistas
 pnpm dev            # http://localhost:3000
+```
+
+**Opção B — Docker Compose** — para isolar runtime:
+
+```bash
+cd rentai-p01
+cp .env.example .env
+docker compose up --build           # http://localhost:3000
+docker compose exec app pnpm db:seed
+```
+
+**Verificação automática dos critérios de aceite**:
+
+```bash
+pnpm typecheck       # tsc --noEmit
+pnpm verify          # 20 assertions cobrindo M0..M6 + DESAFIO §2.x
+pnpm verify M3       # só os checks do milestone M3
 ```
 
 **Credenciais geradas pelo seed**:
@@ -123,6 +153,11 @@ recebe score ≥ 0.92; `foto`, `selfie`, `meme`, `aleator` recebe ≤ 0.45. Úti
 
 Após `pnpm dev` e `pnpm db:seed`:
 
+**Cadastro com seleção de perfil** (DESAFIO §2.1): a página `/register` aceita
+Solicitante OU Especialista. Para Especialista, exige ≥1 especialidade.
+Em produção, contas de Especialista exigiriam verificação adicional de
+conselho profissional (ver §5 e `docs/threat-model.md` §4).
+
 1. **Solicitante** — login `solic1@aps.local` / `rentai123` → clique **Nova Teleconsultoria**.
 2. Preencha o formulário; arraste um PDF chamado `laudo-cardio.pdf` (qualquer PDF; o nome
    ativa a heurística mock e gera score ~0.95).
@@ -153,7 +188,7 @@ que o `provider` muda.
 |------|-----------|-------------|
 | Banco | better-sqlite3 (single-writer) | Postgres + Prisma; backup diário |
 | Storage de anexos | disco local em `./uploads/{staging,attachments}` | S3 com server-side encryption + retention TTL |
-| Provisionamento de Especialista | via `pnpm db:seed` (sem auto-cadastro público) | invite-token + verificação de CRM/conselho profissional |
+| Provisionamento de Especialista | self-declaração no cadastro (DESAFIO §2.1) | verificação de CRM/CRO/CRM-OD via API do conselho + invite-token administrativo |
 | Fila de IA | síncrona | BullMQ/SQS para uploads pesados |
 | Event-bus | in-process | Redis pub/sub (mantém a interface do `bus`) |
 | Antivírus de upload | não há | ClamAV/Lambda scanner antes de aceitar |

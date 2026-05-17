@@ -17,7 +17,12 @@ export function useRealtime(handler: (event: RealtimeEvent) => void) {
     };
     src.addEventListener('parecer.created', onParecer);
     src.addEventListener('consultation.updated', onUpdated);
-    src.onerror = () => { /* EventSource will retry automatically */ };
+    src.onerror = () => {
+      // EventSource auto-reconnects on transient drops, but a 401 (e.g.
+      // session expired in another tab) sets readyState=CLOSED and would
+      // otherwise leave us in a loop of failed reconnects.
+      if (src.readyState === EventSource.CLOSED) src.close();
+    };
     return () => {
       src.removeEventListener('parecer.created', onParecer);
       src.removeEventListener('consultation.updated', onUpdated);

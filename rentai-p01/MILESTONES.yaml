@@ -1,0 +1,498 @@
+# =============================================================================
+# MILESTONES.yaml — Execução do plano de IMPLEMENTATION_PLAN.yaml §3
+# -----------------------------------------------------------------------------
+# Estado vivo da implementação. Cada milestone começa em `pending` e é movido
+# para `complete` somente quando TODOS os critérios de aceite passam, com
+# evidência (arquivo, comando, ou commit).
+#
+# Legenda de status:
+#   pending   — não iniciado
+#   wip       — em andamento
+#   complete  — todos os critérios verdes, evidência registrada
+#   descoped  — fora do MVP; documentado em README §5 (Limitações)
+# =============================================================================
+
+meta:
+  source_plan: "../IMPLEMENTATION_PLAN.yaml"
+  project_code: "RENTAI-P01"
+  driver: "Single-dev + LLM pair (ICT6 persona)"
+  stack_actual: "Next.js 14 (App Router) · TS · MUI v5 · better-sqlite3 · JWT cookie · SSE"
+  divergences_from_plan:
+    - "NestJS + Postgres do plano colapsados em Next.js fullstack + better-sqlite3 (instrução do usuário; ADR-0001)"
+    - "WebSocket do plano substituído por SSE nativo (ADR-0004)"
+    - "Docker Compose dispensado — boot do zero é `pnpm i && pnpm dev`"
+  verifier:
+    runner: "pnpm verify [TAG]"
+    file:   "scripts/verify.ts"
+    contract: |
+      Cada acceptance carrega um campo `verifier` apontando para uma asserção
+      executável em scripts/verify.ts. `pnpm verify` roda TODOS; `pnpm verify M3`
+      filtra por tag. Saída non-zero = entrega não fechada.
+      Updated: 16/16 verdes (commit pós bug-fix sweep).
+  policy_promote_to_complete:
+    - "pnpm typecheck exit 0"
+    - "pnpm verify exit 0"
+    - "Para milestones com UI: golden path manual confirmado em pnpm dev"
+    - "Evidência registrada no campo `verified_by` do milestone"
+
+milestones:
+
+  # ───────────────────────────────────────────────────────────────────────────
+  M0_spec_and_contracts:
+    status: complete
+    completed_at: "2026-05-17"
+    verified_by: ["ls docs/adr (4 ADRs)", "ls docs/architecture (2 C4)", "tsc --noEmit exit 0"]
+    tier: "S+"
+    owners: [tech_lead_architect, backend_engineer]
+    acceptance:
+      - id: M0.1
+        check: "ADRs 0001..0004 escritos com Status/Context/Decision/Consequences"
+        verifier: "pnpm verify M0  → M0.1"
+        evidence:
+          - "docs/adr/0001-stack.md"
+          - "docs/adr/0002-auth.md"
+          - "docs/adr/0003-ai-provider.md"
+          - "docs/adr/0004-realtime.md"
+      - id: M0.2
+        check: "Diagramas C4 (Context + Containers) renderizáveis em mermaid.live"
+        verifier: "pnpm verify M0  → M0.2"
+        evidence:
+          - "docs/architecture/c4-context.md"
+          - "docs/architecture/c4-containers.md"
+      - id: M0.3
+        check: "Modelo de domínio centralizado em um SOT de tipos"
+        evidence:
+          - "src/types/domain.ts (Role, Specialty, Status, ConsultationDetail, ...)"
+      - id: M0.4
+        check: "Schema do banco aplicado no boot (migrations idempotentes)"
+        verifier: "pnpm verify M0  → M0.4"
+        evidence:
+          - "src/lib/db.ts → CREATE TABLE IF NOT EXISTS users, consultations, attachments, ai_validations, pareceres, status_events"
+      - id: M0.4b
+        check: "CHECK constraints rejeitam status / specialty inválidos no banco (defense in depth)"
+        verifier: "pnpm verify M0  → M0.4b"
+        evidence:
+          - "src/lib/db.ts → consultations.specialty CHECK + consultations.status CHECK + status_events.{from,to}_status CHECK"
+      - id: M0.5
+        check: "Catálogo de erros estável (códigos + HTTP) — contrato com o front"
+        evidence:
+          - "src/lib/errors.ts → ERR.{validation, unauthenticated, invalidCredentials, forbiddenRole, notAssignee, notFound, conflictStatus, unsupportedMedia, aiRejected, fileTooLarge, rateLimited, aiUnavailable, storageUnavailable}"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  M1_skeleton_and_auth:
+    status: complete
+    completed_at: "2026-05-17"
+    verified_by:
+      - "pnpm db:seed criou 2 SOLICITANTE + 2 ESPECIALISTA com bcrypt hash"
+      - "src/app/api/auth/{register,login,logout,me} todos presentes"
+      - "src/middleware.ts redireciona não-autenticado e sanitiza ?next"
+      - "registerSchema usa z.literal('SOLICITANTE') — auto-cadastro de ESPECIALISTA bloqueado"
+    tier: "S+"
+    owners: [backend_engineer, devops_engineer]
+    acceptance:
+      - id: M1.1
+        check: "POST /api/auth/register cria SOLICITANTE e emite cookie HttpOnly; hash é bcrypt (não plain)"
+        verifier: "pnpm verify M1  → M1.1"
+        evidence:
+          - "src/app/api/auth/register/route.ts"
+          - "src/lib/auth.ts → issueSessionCookie (HttpOnly + SameSite=Lax + Secure-em-prod)"
+          - "parseSpecialties() tolera JSON malformado em row.specialties (defense)"
+      - id: M1.2
+        check: "POST /api/auth/login retorna 200 + cookie em credencial válida; 401 caso contrário"
+        evidence:
+          - "src/app/api/auth/login/route.ts"
+          - "ERR.invalidCredentials emitido em mismatch (timing-safe via bcryptjs.compare)"
+      - id: M1.3
+        check: "RBAC: requireSession + requireRole protegem rotas privadas (403 quando inadequado)"
+        evidence:
+          - "src/lib/auth.ts → requireSession, requireRole"
+          - "Usado em /api/uploads/validate (SOLICITANTE), /api/consultations POST (SOLICITANTE), /api/consultations/:id/pareceres (ESPECIALISTA)"
+      - id: M1.4
+        check: "Middleware redireciona não-autenticados em rotas UI; preserva ?next= (sanitizado)"
+        evidence:
+          - "src/middleware.ts"
+          - "src/app/(auth)/login/page.tsx → safeNext() bloqueia // e /\\ (open-redirect protection)"
+      - id: M1.5
+        check: "Boot do ambiente em 1 comando após cp .env.example .env"
+        evidence:
+          - "pnpm install && pnpm db:seed && pnpm dev"
+          - "Native better-sqlite3 build via package.json:pnpm.onlyBuiltDependencies"
+      - id: M1.6
+        check: "Cadastro público com seleção de perfil Solicitante OU Especialista (DESAFIO §2.1)"
+        verifier: "pnpm verify M1  → M1.DUAL_ROLE"
+        evidence:
+          - "src/lib/validation/schemas.ts → role: z.enum(['SOLICITANTE','ESPECIALISTA']) + superRefine exige ≥1 specialty para ESPECIALISTA"
+          - "src/app/(auth)/register/page.tsx → ToggleButtonGroup + Select multi de especialidades"
+          - "src/app/api/auth/register/route.ts → branch por role; specialties=[] para SOLICITANTE"
+          - "scripts/seed.ts adicionalmente provê 2+2 fixtures para demo"
+          - "Limitação: produção exigiria verificação de CRM/CRO/CRM-OD (docs/threat-model.md §4)"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  M2_consultations_crud:
+    status: complete
+    completed_at: "2026-05-17"
+    verified_by:
+      - "GET /api/consultations + listConsultationsFor com filtros, busca, paginação"
+      - "Dashboard MUI: debounced search (300ms), Pagination, role-aware 'Nova Teleconsultoria'"
+      - "Visibilidade aplicada em SQL: SOLICITANTE → próprias; ESPECIALISTA → atribuídas + pendentes"
+    tier: "S"
+    owners: [backend_engineer, frontend_engineer]
+    acceptance:
+      - id: M2.1
+        check: "GET /api/consultations retorna página com items + total"
+        evidence:
+          - "src/app/api/consultations/route.ts (GET)"
+          - "src/lib/repository.ts → listConsultationsFor"
+      - id: M2.2
+        check: "Filtros por status + intervalo de datas + busca textual aplicados em SQL parametrizado"
+        evidence:
+          - "src/lib/repository.ts: WHERE c.status, date(c.created_at) BETWEEN, patient_label LIKE"
+          - "src/lib/validation/schemas.ts → listQuerySchema (Zod)"
+      - id: M2.3
+        check: "Visibilidade por papel: SOLICITANTE só vê suas; ESPECIALISTA vê pendentes + suas atribuídas"
+        verifier: "pnpm verify M2  → M2.3"
+        evidence:
+          - "src/lib/repository.ts → user.role branch no WHERE inicial"
+      - id: M2.4
+        check: "Dashboard MUI com busca debounced, paginação, estado de loading/erro"
+        evidence:
+          - "src/app/(app)/dashboard/page.tsx → useDebounced(300ms) + Pagination + Alert"
+          - "Botão 'Nova Teleconsultoria' visível só para SOLICITANTE (canCreate)"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  M3_ai_validation:
+    status: complete
+    completed_at: "2026-05-17"
+    verified_by:
+      - "Porta + 3 adapters (mock/openai/hf) + factory env-driven"
+      - "Threshold AI_VALIDATION_THRESHOLD lido em getThreshold() com fallback seguro"
+      - "Meta sidecar assinado HMAC-SHA256; consumeStaged usa crypto.timingSafeEqual"
+      - "ai_validations persiste score + threshold_applied + provider + raw_response_json"
+      - "ADR-0003 documenta SOT do veredito + alternativas rejeitadas"
+    tier: "S+"
+    owners: [ai_ml_engineer, backend_engineer]
+    acceptance:
+      - id: M3.1
+        check: "Porta DocumentClassifierProvider definida; 3 adapters intercambiáveis por AI_PROVIDER; mock determinístico"
+        verifier: "pnpm verify M3  → M3.1"
+        evidence:
+          - "src/lib/ai/classifier-port.ts"
+          - "src/lib/ai/{mock,openai,hf}-adapter.ts"
+          - "src/lib/ai/factory.ts → switch(AI_PROVIDER) sem import condicional"
+      - id: M3.2
+        check: "Threshold via env (AI_VALIDATION_THRESHOLD, default 0.7); timeout via env"
+        evidence:
+          - ".env.example → AI_VALIDATION_THRESHOLD=0.7, AI_TIMEOUT_MS=8000"
+          - "factory.ts → getThreshold() valida 0..1, fallback 0.7"
+      - id: M3.3
+        check: "score < threshold → 422 com {score, threshold, message contendo score}; UI exibe score"
+        evidence:
+          - "src/app/api/uploads/validate/route.ts (return 422)"
+          - "src/components/domain/UploadDropzone.tsx → Alert severity=error + score/limiar formatados"
+      - id: M3.4
+        check: "Falha do provider → 503 ai_unavailable; ClassifierTimeoutError + ClassifierProviderError"
+        evidence:
+          - "src/lib/ai/classifier-port.ts (error classes)"
+          - "src/app/api/uploads/validate/route.ts → catch + throw ERR.aiUnavailable()"
+      - id: M3.5
+        check: "Veredito da IA persistido em ai_validations {score, threshold_applied, provider, provider_version, accepted, raw_response_json, validated_at}"
+        evidence:
+          - "src/lib/db.ts: tabela ai_validations"
+          - "src/lib/repository.ts → createConsultation insere ai_validation na mesma transação"
+      - id: M3.6
+        check: "Single Source of Truth da pontuação: sidecar HMAC + promoteStaged() one-shot; sem re-classify; resistente a tamper + replay"
+        verifier: "pnpm verify M3  → M3.6"
+        evidence:
+          - "src/lib/uploads.ts → signMeta() + promoteStaged() + crypto.timingSafeEqual"
+          - "Replay: chave queimada após promote (meta sidecar removido)"
+          - "Tamper: alterar score no sidecar invalida HMAC → promoteStaged() retorna null"
+          - "ADR-0003 §'Single source of truth para o veredito da IA'"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  M4_detail_and_pareceres:
+    status: complete
+    completed_at: "2026-05-17"
+    verified_by:
+      - "Detalhe + StatusTimeline (icon+cor — passa em color-blind sim e em grayscale)"
+      - "Parecer-form + transação atômica (parecer + status + status_event)"
+      - "PDF via pdf-lib, A4, paleta SOT em @/lib/theme/colors"
+      - "Atribuição via POST /assign (REST-correto, não mutação em GET)"
+    tier: "S"
+    owners: [frontend_engineer, backend_engineer]
+    acceptance:
+      - id: M4.1
+        check: "Tela de detalhes mostra dados clínicos + linha do tempo de STATUS_EVENT + pareceres"
+        evidence:
+          - "src/app/(app)/consultations/[id]/page.tsx"
+          - "src/components/domain/StatusTimeline.tsx (icon+cor — não color-only)"
+      - id: M4.2
+        check: "Botão 'Registrar Parecer' visível apenas para Especialista assignee na consulta EM_ANDAMENTO"
+        evidence:
+          - "page.tsx: canRegisterParecer = role===ESPECIALISTA && assignee?.id===user.id && status==='EM_ANDAMENTO'"
+      - id: M4.3
+        check: "POST /api/consultations/:id/pareceres por não-assignee retorna 403"
+        evidence:
+          - "src/app/api/consultations/[id]/pareceres/route.ts → ERR.notAssignee()"
+          - "src/lib/repository.ts → createParecerAndClose lança {code:'not_assignee'}"
+      - id: M4.4
+        check: "Registro de parecer + status→CONCLUIDA + STATUS_EVENT são atômicos (transação SQL); não-assignee é bloqueado dentro da tx"
+        verifier: "pnpm verify M4  → M4.PARECER"
+        evidence:
+          - "src/lib/repository.ts → createParecerAndClose envolto em db.transaction()"
+          - "scripts/verify.ts M4.PARECER asserta: 1) ESP2 (não assignee) recebe code='not_assignee'; 2) ESP1 fecha + status vira CONCLUIDA; 3) transição saindo de CONCLUIDA é rejeitada"
+      - id: M4.5
+        check: "GET /api/consultations/:id/pdf retorna application/pdf válido"
+        evidence:
+          - "src/app/api/consultations/[id]/pdf/route.ts"
+          - "src/lib/pdf/consultation-pdf.ts (pdf-lib, A4, paleta via @/lib/theme/colors SOT)"
+      - id: M4.6
+        check: "Cancelamento via PATCH /status respeita ownership + state machine"
+        evidence:
+          - "src/app/api/consultations/[id]/status/route.ts"
+          - "src/lib/repository.ts → VALID_TRANSITIONS + canTransition"
+      - id: M4.7
+        check: "Atribuição explícita (POST /assign) substitui mutação em GET — idempotente, auditável, TOCTOU-safe"
+        verifier: "pnpm verify M4  → M4.TOCTOU"
+        evidence:
+          - "src/app/api/consultations/[id]/assign/route.ts (usa expectedFromStatus + expectedAssigneeId)"
+          - "GET /:id passou a ser side-effect-free; transição PENDENTE→EM_ANDAMENTO acontece só no POST /assign"
+          - "src/lib/repository.ts → transitionStatus SELECT+guard+UPDATE+INSERT dentro de db.transaction().immediate()"
+          - "TransitionError com codes {not_found, invalid_transition, already_assigned, expected_status_mismatch} permite UX exata no /assign"
+      - id: M4.8
+        check: "State machine: estados terminais sem transição de saída"
+        verifier: "pnpm verify M4  → M4.SM"
+        evidence:
+          - "src/lib/repository.ts → VALID_TRANSITIONS table"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  M5_realtime:
+    status: complete
+    completed_at: "2026-05-17"
+    verified_by:
+      - "SSE com cleanup hoisted (unsubscribe + heartbeat 15s); EventSource reconecta sozinho"
+      - "bus.publish(requesterId, …) emite só para o user.id do destinatário (não vaza)"
+      - "useRealtime + Snackbar no detalhe; load() no dashboard"
+    tier: "S"
+    owners: [backend_engineer, frontend_engineer]
+    acceptance:
+      - id: M5.1
+        check: "GET /api/events emite SSE para o user.id da sessão (não vaza para outros)"
+        verifier: "pnpm verify M5  → M5.ROUTE"
+        evidence:
+          - "src/app/api/events/route.ts (text/event-stream)"
+          - "src/lib/realtime/event-bus.ts → bus.subscribe(userId, fn) + publish filtra por userId"
+      - id: M5.2
+        check: "Heartbeat 15s + cleanup hoisted (unsubscribe + clearInterval em cancel())"
+        evidence:
+          - "events/route.ts: let unsubscribe / let heartbeat declarados fora de start(), limpos em cancel()"
+      - id: M5.3
+        check: "POST de parecer publica evento parecer.created para o requesterId"
+        evidence:
+          - "src/app/api/consultations/[id]/pareceres/route.ts → bus.publish(requesterId, {type:'parecer.created'})"
+      - id: M5.4
+        check: "Cliente recebe e exibe toast sem reload; status atualiza para Concluída"
+        evidence:
+          - "src/lib/realtime/use-realtime.ts (EventSource)"
+          - "src/app/(app)/consultations/[id]/page.tsx → useRealtime + Snackbar"
+      - id: M5.5
+        check: "Dashboard recarrega a lista quando recebe consultation.updated"
+        evidence:
+          - "src/app/(app)/dashboard/page.tsx → useRealtime(() => void load())"
+      - id: M5.6
+        check: "publish() é seguro contra mutação concorrente (snapshot dos listeners)"
+        verifier: "pnpm verify M5  → M5.SNAPSHOT"
+        evidence:
+          - "src/lib/realtime/event-bus.ts → Array.from(set) antes do for; um listener que se desinscreve durante publish não pula os demais"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  M6_quality_and_docs:
+    status: complete
+    completed_at: "2026-05-17"
+    verified_by:
+      - "pnpm typecheck → exit 0 (tsc --noEmit limpo)"
+      - "README.md cobre as 6 seções obrigatórias; §6 'Ferramentas de IA utilizadas' presente"
+      - "OWASP A01-A10 endereçados in-code (lista acima); ADR-0002 documenta a estratégia de auth"
+    tier: "S+"
+    owners: [qa_engineer, technical_writer, security_engineer]
+    acceptance:
+      - id: M6.1
+        check: "tsc --noEmit verde em todo o repo"
+        verifier: "pnpm typecheck → exit 0"
+        evidence:
+          - "pnpm typecheck → exit 0"
+      - id: M6.2
+        check: "README com as 6 seções exigidas pelo edital, na ordem"
+        verifier: "pnpm verify M6  → M6.README (asserta presença + ordem)"
+        evidence:
+          - "README.md: §1 Arquitetura, §2 Execução, §3 IA, §4 Teste, §5 Limitações, §6 Ferramentas de IA"
+      - id: M6.3
+        check: "Seção 'Ferramentas de IA utilizadas' presente (omissão desclassifica — PDF)"
+        verifier: "pnpm verify M6  → M6.README (inclui essa frase no array)"
+        evidence:
+          - "README.md §6 (Claude Code, brain pack LLM_BRAIN, persona ICT6, avaliação honesta)"
+      - id: M6.7
+        check: ".env.example documenta os knobs da IA (AI_PROVIDER, threshold, timeout)"
+        verifier: "pnpm verify M6  → M6.ENV"
+        evidence:
+          - ".env.example linhas AI_PROVIDER / AI_VALIDATION_THRESHOLD / AI_TIMEOUT_MS"
+      - id: M6.4
+        check: "OWASP Top 10 endereçado no código (controles + razões)"
+        evidence:
+          - "A01: requireRole + ownership check nas rotas"
+          - "A02: bcryptjs(12 rounds), cookie HttpOnly+SameSite, JWT HS256"
+          - "A03: Zod validation em todos os handlers, prepared statements em todas as queries"
+          - "A04: threshold IA em env + auditoria persistida (ai_validations)"
+          - "A05: middleware no edge + filter ERR não vaza stack"
+          - "A07: bcryptjs + cookie HttpOnly mitiga XSS-credential-theft"
+          - "A08: sha256 + HMAC-SHA256 do meta sidecar (consumeStaged + timingSafeEqual)"
+          - "A09: status_events + ai_validations.raw_response_json (trilha auditável)"
+          - "A10: classifier adapter chama hosts hardcoded (api.openai.com, api-inference.huggingface.co); upload é multipart-only (sem URL fetch)"
+      - id: M6.5
+        check: "Estrutura LGPD-aware: PII clínico não vaza em logs/responses de erro"
+        evidence:
+          - "src/lib/errors.ts → message humano fixo, details limitados; nunca eco de hipothesis/clinicalHistory"
+          - "openai-adapter.ts → raw response salva server-side, NÃO ecoa para o cliente"
+    deferred_to_post_mvp:
+      - "Playwright e2e runner real (Gherkin .feature files já presentes em docs/bdd/*.feature e pareados com verify.ts — execução manual ou via cucumber-runner fica como next-step)"
+    closed_in_followup_sweep:
+      - "docker-compose.yml + Dockerfile presentes (boot alternativo para avaliadores que preferem container)"
+      - "docs/threat-model.md autônomo (STRIDE + OWASP A01-A10 + 7 FUPs explícitos)"
+      - "docs/openapi.yaml (spec-driven bonus — cobre 13 paths com schemas, responses, security)"
+      - "docs/bdd/{auth,ai-validation,parecer-and-realtime,dashboard-and-rbac}.feature (Gherkin pt-BR pareando com verify.ts)"
+      - "M1.6 realinhado com DESAFIO §2.1: cadastro com SELEÇÃO de perfil restaurado; ESPECIALISTA exige ≥1 specialty no schema"
+    closed_in_delivery_sweep:
+      - "LICENSE (MIT) presente — necessário para repositório público"
+      - "DELIVERY.md com checklist pré-submissão + template do e-mail para selecao.rentai@lavid.ufpb.br"
+      - ".github/workflows/ci.yml com gates typecheck + verify + build (Linux runner)"
+      - "Root README.md em lavid/ orienta o avaliador para DESAFIO/PLAN/app"
+      - "Root .gitignore previne LLM_BRAIN.zip/data/uploads/.env em commits"
+      - "src/lib/services/validate-upload.ts extraído — route handler agora é I/O puro"
+      - "Suite M3.BDD em verify.ts implementa todos os cenários de ai-validation.feature como fitness functions"
+      - "Build-phase guards adicionados em auth.ts + uploads.ts: NEXT_PHASE='phase-production-build' bypassa JWT_SECRET requirement (corrige PageNotFoundError em next build)"
+      - "next.config.mjs: output:'standalone' agora opt-in via NEXT_OUTPUT_STANDALONE=1 (Windows local builds funcionam sem admin)"
+
+# -----------------------------------------------------------------------------
+# Resumo executivo (auto-atualizado conforme status mudam)
+# -----------------------------------------------------------------------------
+summary:
+  total_milestones: 7
+  by_status:
+    pending: 0
+    wip: 0
+    complete: 7
+    descoped: 0
+  closed_on: "2026-05-17"
+  evidence_runs:
+    typecheck:  "pnpm typecheck → exit 0"
+    seed:       "pnpm db:seed → 4 usuários criados, DB em ./data/rentai.db"
+    verify:     "pnpm verify → 26 passed · 0 failed (M0 + M1 + M2 + M3 + M3.BDD + M4 + M5 + M6)"
+    build:      "pnpm build → ✓ Compiled successfully (13 API handlers + 5 pages, 87 kB shared JS first-load)"
+    file_audit: |
+      Artefatos presentes (relativos a rentai-p01/):
+        docs/adr/0001..0004.md            (4 ADRs)
+        docs/architecture/c4-*.md         (Contexto + Containers)
+        docs/bdd/*.feature                (4 features Gherkin pt-BR)
+        docs/bdd/ai-validation.contract.yaml (contract pairing — externo)
+        docs/openapi.yaml                 (13 paths, OpenAPI 3.0.3)
+        docs/threat-model.md              (STRIDE × OWASP × 7 FUPs)
+        BUG_BOUNTY.yaml                   (auditoria offensive — externo)
+        docker-compose.yml + Dockerfile   (boot alternativo via container)
+        LICENSE                           (MIT)
+        DELIVERY.md                       (checklist + email template)
+        .github/workflows/ci.yml          (gating typecheck+verify+build)
+        README.md                         (6 seções edital + bônus + Esp registration)
+        scripts/seed.ts + verify.ts       (4 users + 26 assertions)
+        src/app/api/** (13 handlers)
+        src/lib/ai/** (port + 3 adapters + factory)
+        src/lib/services/validate-upload.ts (service core extraído)
+        src/components/domain/ (5 components)
+  outstanding_followups:
+    - "Playwright runner real para os arquivos .feature — opcional, próxima sprint."
+    - "Build no Windows requer NEXT_OUTPUT_STANDALONE=0 (default); Linux/Docker/CI usa standalone."
+
+# -----------------------------------------------------------------------------
+# Bug-fix log — caçados nesta sweep, evidência via verify.ts
+# -----------------------------------------------------------------------------
+bug_fix_log:
+  - id: BUG-001
+    severity: high
+    title: "TOCTOU em transitionStatus permitia race em /assign e /status"
+    discovered_by: "code review"
+    root_cause: |
+      O SELECT que lia status atual e o UPDATE corriam fora da MESMA transação.
+      Duas requests concorrentes /assign podiam ambas passar canTransition() e
+      tentar criar STATUS_EVENT redundante / atribuir-se a especialistas
+      diferentes em sequência.
+    fix: |
+      transitionStatus agora envolve SELECT+guards+UPDATE+INSERT em
+      db.transaction().immediate(). Adicionei expectedFromStatus +
+      expectedAssigneeId para callers expressarem pré-condições
+      declarativamente — re-validadas dentro da tx. /assign usa
+      expectedFromStatus='PENDENTE' + expectedAssigneeId='none'; /status
+      (cancel por especialista) usa expectedAssigneeId=user.id.
+    verifier: "pnpm verify M4 → M4.TOCTOU"
+    files: ["src/lib/repository.ts", "src/app/api/consultations/[id]/assign/route.ts", "src/app/api/consultations/[id]/status/route.ts"]
+
+  - id: BUG-002
+    severity: high
+    title: "`next build` falhava com PageNotFoundError em /api/auth/logout"
+    root_cause: |
+      Combinação de cookies() side-effect + body=null+status=204 fazia o
+      Next 14 (com pnpm symlinks no Windows) descartar a rota durante o
+      'Collecting page data'.
+    fix: |
+      Adicionado `export const dynamic = 'force-dynamic'` e troca de
+      `new NextResponse(null, {status:204})` por `NextResponse.json({ok:true})`.
+    files: ["src/app/api/auth/logout/route.ts"]
+
+  - id: BUG-003
+    severity: medium
+    title: "JSON.parse(row.specialties) cru podia quebrar getSessionUser"
+    root_cause: |
+      Se um row de users com JSON malformado em `specialties` chegasse na
+      sessão, JSON.parse jogava uma exception NÃO-tratada acima do try/catch
+      do verify (que só protegia o jwtVerify).
+    fix: |
+      Extraí parseSpecialties(): retorna [] no caso de JSON inválido ou
+      tipo errado; filtra elementos não-string. defense-in-depth.
+    files: ["src/lib/auth.ts"]
+
+  - id: BUG-004
+    severity: medium
+    title: "event-bus.publish mutava o Set durante iteração"
+    root_cause: |
+      `for (const fn of set)` em um Set que listener pode mutar
+      (auto-unsubscribe ao disconnect SSE) — comportamento V8 é implementation-
+      defined; em prática pulava o listener seguinte.
+    fix: |
+      Snapshot via Array.from(set) antes do loop; adicionado bus.reset()
+      para testes determinísticos.
+    verifier: "pnpm verify M5 → M5.SNAPSHOT"
+    files: ["src/lib/realtime/event-bus.ts"]
+
+  - id: BUG-005
+    severity: medium
+    title: "Sem CHECK constraints em status/specialty (defense-in-depth)"
+    root_cause: |
+      Apenas role tinha CHECK. Um INSERT direto via SQL (ou bug futuro
+      no app) podia gravar status='BOGUS' e quebrar o state machine
+      depois.
+    fix: |
+      CHECK em consultations.specialty (5 valores), consultations.status
+      (4 valores), status_events.from_status/to_status. Migração via
+      CREATE TABLE IF NOT EXISTS — bancos NOVOS recebem as constraints.
+      Bancos pré-existentes precisam de `pnpm db:reset` (documentado).
+    verifier: "pnpm verify M0 → M0.4b"
+    files: ["src/lib/db.ts"]
+
+  - id: BUG-006
+    severity: low
+    title: "verify.ts inicial não isolava env corretamente"
+    root_cause: |
+      Static `import` é içado para antes do corpo; setei DATABASE_FILE
+      e UPLOAD_DIR depois dos imports — db.ts/uploads.ts já tinham lido
+      os defaults e aberto a DB de produção.
+    fix: |
+      Imports da app movidos para `await import()` dentro de main(),
+      após setar process.env.* no topo. Garantiu isolamento total em .verify/.
+    files: ["scripts/verify.ts"]

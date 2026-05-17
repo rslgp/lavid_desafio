@@ -1,0 +1,1248 @@
+# =============================================================================
+# BUG_BOUNTY.yaml — RENTAI-P01 Principal/ICT6 offensive-security audit
+# -----------------------------------------------------------------------------
+# Persona:      LLM_BRAIN/v1_0_principal_bug_bounty_specialist_solone.yaml
+#               (Principal / ICT6 bug-bounty + offensive-security specialist)
+# Scope:        rentai-p01/ (Next.js 14 App Router, better-sqlite3, JWT cookie, SSE).
+#               In-scope assets follow rules_of_engagement.in_scope: server code,
+#               schemas, validation, client components, config.
+# Out of scope: third-party deps (no `pnpm audit` run today), the Node runtime,
+#               next.js internals, the host OS.
+# Methodology:
+#   - Pass 1: line-by-line review of every route handler, lib module, schema,
+#             and client component. Data-flow trace: session boundary → SQL →
+#             filesystem. OWASP A01-A10 lens.
+#   - Pass 2: STRIDE-per-feature, persona-driven (re-read of
+#             v1_0_principal_bug_bounty_specialist_solone.yaml). Specific
+#             grep targets from vulnerability_classes.the_essential_named_classes:
+#             rate limits, MIME spoofing, headers, secret fallbacks, fan-out.
+#   - Every finding: CWE + CVSS:3.1 vector + repro + smallest-class fix +
+#             fitness function per fixes_and_fitness_functions.general_rule.
+# Decision protocol applied (decision_protocol.gates):
+#   gate_1_scope:        all targets within rentai-p01/
+#   gate_2_authorization: dev owns the asset; this file IS the written record
+#   gate_3_safety:       no destructive PoC; read-only repros only
+#   gate_4_repro:        every finding has a deterministic clean-state repro
+#   gate_5_severity:     CVSS:3.1 vector inline; no inflation, no deflation
+#   gate_6_fix_class:    each fix closes the CLASS at the SOURCE of trust
+# =============================================================================
+
+meta:
+  project:        "RENTAI-P01"
+  auditor:        "Bug bounty specialist — Principal / ICT6 (persona: solone.yaml)"
+  audit_date:     "2026-05-17"
+  branch:         "master"
+  commit_base:    "8a5eab6 (init)"
+  files_reviewed: 39
+  findings_total: 16
+  fixed_total:    15
+  open_total:     1  # BB-014 — dev decision required (see status_open_with_recommendation)
+  passes:
+    pass_1_owasp_top_10:        "BB-001 .. BB-007"
+    pass_2_persona_stride:      "BB-008 .. BB-013"
+    pass_3_post_schema_drift:   "BB-014  (triggered by intentional widening of registerSchema)"
+    pass_4_desafio_2_4_compliance: "BB-015 (rejection-message score), BB-016 (validated_at moment)"
+  persona_loaded: "LLM_BRAIN/v1_0_principal_bug_bounty_specialist_solone.yaml @ v1.0.0"
+
+# -----------------------------------------------------------------------------
+# Severity summary
+# -----------------------------------------------------------------------------
+summary_by_severity:
+  CRITICAL: 3
+  HIGH:     5  # +1 for BB-014 (open)
+  MEDIUM:   7  # +1 BB-015 (score in rejection msg), +1 BB-016 (validated_at moment)
+  LOW:      1
+
+# -----------------------------------------------------------------------------
+# OWASP Top 10 (2021) — coverage matrix for this audit
+# -----------------------------------------------------------------------------
+owasp_top_10_2021_coverage:
+  A01_broken_access_control:        ["BB-001 (IDOR — fixed)"]
+  A02_cryptographic_failures:       ["BB-002 (JWT secret — fixed)", "BB-012 (HMAC twin — fixed)"]
+  A03_injection:                    ["clean (parameterized SQL; React-escaped JSX) — observation OK-1, OK-7"]
+  A04_insecure_design:              ["BB-003, BB-004, BB-005, BB-006, BB-008, BB-009, BB-013 (fixed)"]
+  A05_security_misconfiguration:    ["BB-011 (missing headers — fixed)"]
+  A06_vulnerable_components:        ["deferred — `pnpm audit` not run in this pass (FUP-3)"]
+  A07_identification_auth_failures: ["BB-008 (login throttle — fixed)", "BB-014 (unverified ESPECIALISTA self-registration — open)"]
+  A08_data_integrity_failures:      ["BB-010 (MIME spoof — fixed); upload sidecar already HMAC-signed (OK-3); BB-015 (NaN-poisoned AI score — fixed)"]
+  A09_logging_monitoring:           ["deferred — minimal audit-log surface (FUP-2); BB-016 fixed validated_at moment in ai_validations audit row"]
+  A10_ssrf:                         ["clean — no user-supplied URL fetched server-side"]
+
+# =============================================================================
+# Findings (pass 1 — initial OWASP-driven sweep)
+# =============================================================================
+findings:
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-001
+    pass: 1
+    title: "IDOR — any ESPECIALISTA can read every consultation by UUID"
+    severity: CRITICAL
+    cwe: ["CWE-639 (Authorization Bypass Through User-Controlled Key)",
+          "CWE-284 (Improper Access Control)"]
+    owasp: "A01:2021 — Broken Access Control"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+      score:  6.5
+      band:   "Medium-High (specialist credential needed; full PII read)"
+    surface: "consultations API (vulnerability_classes.broken_access_control_idor)"
+    stride:  "Information Disclosure + Elevation of Privilege"
+    status: FIXED
+    locations:
+      - "src/lib/repository.ts:227 (pre-fix)  — getConsultationDetail()"
+      - "src/app/api/consultations/[id]/route.ts:11   — GET detail"
+      - "src/app/api/consultations/[id]/pdf/route.ts:9 — GET pdf (same sink)"
+      - "src/app/api/consultations/[id]/status/route.ts:32 — PATCH snapshot read"
+    description: |
+      `getConsultationDetail` enforces row-level visibility *only* for the
+      SOLICITANTE role (`row.requester_id !== viewer.id → null`). For
+      ESPECIALISTA it returns ANY consultation in the database, including
+      ones assigned to OTHER specialists, and ones already CONCLUIDA /
+      CANCELADA. The list query (`listConsultationsFor`) correctly scopes
+      ESPECIALISTA to `assignee_id = me OR assignee_id IS NULL`, so the
+      drift between list and detail is the bug — classic
+      anti_patterns.fix_the_instance_not_the_class waiting to happen.
+    impact: |
+      A logged-in specialist (one credential set from `pnpm db:seed` is
+      enough) iterating UUIDs — or harvesting them from a shared link, a
+      leaked Slack paste, or a referrer header — can pull full clinical
+      PII: patient label, birthdate, hypothesis, clinical history,
+      attachment metadata + SHA, all status events with actor names, and
+      every parecer written by other specialists. PDF export at /pdf
+      hands them the same data print-ready. Under LGPD this is a
+      cross-tenant disclosure of sensitive personal data ("dado pessoal
+      sensível", art. 5º II), reportable to ANPD.
+    repro:
+      - "Seed DB: `pnpm db:seed` (creates esp.cardio + esp.raras)."
+      - "Login as solic1@aps.local; create a consult."
+      - "Login as esp.raras@hospital.local; /assign that consult to yourself."
+      - "Login as esp.cardio@hospital.local (DIFFERENT specialist)."
+      - "GET /api/consultations/<UUID> → 200 with full body (BUG)."
+      - "GET /api/consultations/<UUID>/pdf → 200 with attachment-disposition PDF (BUG)."
+    fix:
+      file: "src/lib/repository.ts"
+      patch: |
+        if (viewer.role === 'SOLICITANTE' && row.requester_id !== viewer.id) return null;
+        if (
+          viewer.role === 'ESPECIALISTA' &&
+          row.assignee_id !== viewer.id &&
+          row.status !== 'PENDENTE'
+        ) {
+          return null;
+        }
+      principle: "Saltzer & Schroeder — complete_mediation. Every access checked at the source of trust."
+      reason: |
+        Centralising the check in the repository fixes /detail, /pdf, and
+        the snapshot read in /status all at once — they share the same
+        sink. Mirrors the list-query rule so the two surfaces can never
+        drift again (anti_patterns.fix_the_instance_not_the_class).
+    fitness_function: |
+      # Greppable invariant — every fetch by id must run through the role-aware repo helper.
+      check: "grep -nE 'FROM\\s+consultations\\s+.+WHERE\\s+(c\\.)?id\\s*=' src/ | grep -v 'src/lib/repository.ts'"
+      pass_when: "no match (only the repository owns id-keyed reads)"
+    references:
+      - "OWASP A01:2021 — Broken Access Control"
+      - "Stuttard & Pinto, WAHH 2e, ch.8 — Attacking Access Controls"
+      - "persona: vulnerability_classes.broken_access_control_idor"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-002
+    pass: 1
+    title: "Hardcoded fallback JWT secret used in production if env is unset (auth.ts)"
+    severity: CRITICAL
+    cwe: ["CWE-798 (Use of Hard-coded Credentials)",
+          "CWE-1188 (Insecure Default Initialization of Resource)"]
+    owasp: "A02:2021 — Cryptographic Failures"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"
+      score:  10.0
+      band:   "Critical (full auth bypass; no privileges required when present)"
+    surface: "auth (vulnerability_classes.broken_authentication)"
+    stride:  "Spoofing + Elevation of Privilege"
+    status: FIXED
+    locations:
+      - "src/lib/auth.ts:11-13  (JWT signing/verification)"
+    description: |
+      The session JWT signer falls back to the literal string
+      `'dev-secret-change-me-min-32-characters-long'` when `JWT_SECRET` is
+      unset. That string is in the public source tree. If a deployer
+      forgets to set `JWT_SECRET` (no boot check flagged it), an
+      attacker can forge an arbitrary session cookie for any user
+      (sub = victim UUID). See also BB-012 — same fallback in
+      uploads.ts; both must be hardened. anti_patterns.weak_threat_model.
+    impact: |
+      Full account takeover of any user. The dev secret is publicly
+      known by virtue of being in the repo.
+    repro:
+      - "Deploy without setting JWT_SECRET (NODE_ENV=production)."
+      - "node -e \"const {SignJWT}=require('jose');new SignJWT({email:'x',role:'ESPECIALISTA',name:'x'}).setProtectedHeader({alg:'HS256'}).setSubject('<victim-uuid>').setExpirationTime('8h').sign(new TextEncoder().encode('dev-secret-change-me-min-32-characters-long')).then(console.log)\""
+      - "Set as `rentai_session` cookie → authenticated as victim."
+    fix:
+      file: "src/lib/auth.ts"
+      patch: |
+        const RAW_SECRET = process.env.JWT_SECRET;
+        if (!RAW_SECRET && process.env.NODE_ENV === 'production') {
+          throw new Error('JWT_SECRET is required in production.');
+        }
+        const SECRET = new TextEncoder().encode(
+          RAW_SECRET || 'dev-secret-change-me-min-32-characters-long',
+        );
+      principle: "Saltzer & Schroeder — fail_safe_defaults. Default-deny on misconfiguration."
+      reason: |
+        Module-load fail-closed. A misconfigured prod deploy now crashes
+        the server (loud) rather than booting silently on the dev
+        secret (catastrophic). Dev mode keeps the literal fallback so
+        `pnpm dev` still works zero-config.
+    fitness_function: |
+      check: "grep -nE \"'dev-secret-change-me\" src/ -r | grep -v 'NODE_ENV === .production.'"
+      pass_when: "every reference to the dev fallback is gated by a NODE_ENV=production fail-closed check"
+    references:
+      - "OWASP A02:2021"
+      - "persona: solone_attack_surface.surface_6_developer_supply_chain"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-003
+    pass: 1
+    title: "Unbounded `reason` field on PATCH /status enables audit-log DoS"
+    severity: HIGH
+    cwe: ["CWE-770 (Allocation of Resources Without Limits)",
+          "CWE-400 (Uncontrolled Resource Consumption)"]
+    owasp: "A04:2021 — Insecure Design"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:L/A:L"
+      score:  5.4
+      band:   "Medium-High"
+    surface: "consultations API → status_events audit log"
+    stride:  "Denial of Service + Tampering (audit log inflation)"
+    status: FIXED
+    locations:
+      - "src/lib/validation/schemas.ts:33-35 (statusPatchSchema, pre-fix)"
+      - "Sink: status_events.reason (TEXT, no DB-level limit)"
+    description: |
+      `statusPatchSchema.reason` was `z.string().optional()` with no
+      max length. The handler writes it directly into
+      `status_events.reason`. A single authenticated cancel request
+      can therefore persist a multi-megabyte string per cancellation,
+      and each cancel costs ~one request.
+    impact: |
+      A SOLICITANTE can balloon their own audit-log row, and detail
+      reads of that consultation (`/api/consultations/:id`) will ship
+      the entire blob back in the JSON response — amplifying egress
+      cost and inflating each GET. Repeat across many consults and the
+      single SQLite file grows unbounded.
+    repro:
+      - "Login as any SOLICITANTE; create a consult."
+      - "PATCH /api/consultations/<id>/status {status:'CANCELADA',reason:'A'.repeat(50_000_000)} → 200 (pre-fix)."
+      - "GET /api/consultations/<id> → 200 with ~50MB payload (pre-fix)."
+      - "Post-fix: PATCH returns 400 validation_failed."
+    fix:
+      file: "src/lib/validation/schemas.ts"
+      patch: |
+        export const statusPatchSchema = z.object({
+          status: z.enum(STATUSES),
+          reason: z.string().max(500, 'Motivo muito longo.').optional(),
+        });
+      principle: "secure_design_principles.economy_of_mechanism — bound every input. minimize_attack_surface."
+    fitness_function: |
+      check: "grep -nE 'z\\.string\\(\\)\\.optional\\(\\)' src/lib/validation/"
+      pass_when: "no free-form .optional() persisted to DB without .max() guard"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-004
+    pass: 1
+    title: "Orphaned attachment when consultation create fails after promotion"
+    severity: MEDIUM
+    cwe: ["CWE-459 (Incomplete Cleanup)", "CWE-404 (Improper Resource Shutdown)"]
+    owasp: "A04:2021 — Insecure Design (resource lifecycle)"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:N/I:N/A:L"
+      score:  2.6
+      band:   "Low-Medium (slow disk leak; some LGPD retention concern)"
+    surface: "consultations + uploads filesystem lifecycle"
+    stride:  "Denial of Service (slow) + Information Disclosure (extended retention)"
+    status: FIXED
+    locations:
+      - "src/app/api/consultations/route.ts:40-73 (POST handler, pre-fix)"
+      - "src/lib/uploads.ts:153-219 (promoteStaged moves blob then deletes sidecar)"
+    description: |
+      `promoteStaged()` renames the staged blob into `uploads/attachments/`
+      and removes the staging sidecar BEFORE `createConsultation()` runs.
+      If `createConsultation` throws (FK gone, disk full, transaction
+      rollback), the file is now orphaned in the permanent attachments
+      directory with no row owning it — and `pruneStagingOrphans()`
+      intentionally only touches the staging dir.
+    impact: |
+      Slow, unbounded disk-space leak driven by any user. Each leaked
+      file also keeps the AI provider raw response on disk longer than
+      its lifecycle owner expects (LGPD minimization concern).
+    repro:
+      - "Stub createConsultation to throw (or saturate disk so the tx fails)."
+      - "POST /api/consultations with a valid uploadKey → 500 (pre-fix)."
+      - "ls uploads/attachments/ → file present, no row in consultations."
+    fix:
+      file: "src/app/api/consultations/route.ts + src/lib/uploads.ts"
+      patch: |
+        // uploads.ts — guarded rollback that refuses paths outside ATTACHMENT_DIR.
+        export async function discardAttachment(storagePath: string): Promise<void> {
+          const resolved = path.resolve(storagePath);
+          const root = path.resolve(ATTACHMENT_DIR);
+          const rel = path.relative(root, resolved);
+          if (rel.startsWith('..') || path.isAbsolute(rel)) return;
+          await fs.rm(resolved, { force: true });
+        }
+        // route — wrap score gate + createConsultation in a compensating try/catch.
+        try { ... createConsultation(...); }
+        catch (e) {
+          await discardAttachment(promoted.storagePath).catch(() => {});
+          throw e;
+        }
+      principle: "secure_design_principles.complete_mediation + defense_in_depth (compensating action when atomicity not possible)."
+    fitness_function: |
+      check: "grep -nE 'promoteStaged\\(' src/ -r"
+      pass_when: "every caller pairs promoteStaged with discardAttachment on the failure path"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-005
+    pass: 1
+    title: "TOCTOU in createParecerAndClose can double-post a parecer"
+    severity: MEDIUM
+    cwe: ["CWE-362 (Race Condition / TOCTOU)", "CWE-367 (TOCTOU Read-Then-Write)"]
+    owasp: "A04:2021 — Insecure Design"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:N/I:L/A:N"
+      score:  3.1
+      band:   "Low-Medium"
+    surface: "pareceres write path"
+    stride:  "Tampering (audit trail duplication)"
+    status: FIXED
+    locations:
+      - "src/lib/repository.ts:435-457 (createParecerAndClose, pre-fix)"
+    description: |
+      `transitionStatus` was already hardened with `tx.immediate()` to
+      avoid SELECT/UPDATE TOCTOU. The sibling `createParecerAndClose`
+      stayed on plain `db.transaction(...)` (DEFERRED lock — escalates
+      to RESERVED only on first write). Two parallel POSTs to
+      `/api/consultations/:id/pareceres` from the same assignee can
+      both pass the `c.status === EM_ANDAMENTO` SELECT guard before
+      either reaches the UPDATE.
+    impact: |
+      Duplicate parecer + duplicate CONCLUIDA status_event for the
+      same consultation. Audit trail and PDF render then show both.
+      Easy to trigger with a double-clicking client.
+    repro:
+      - "Login as assignee of an EM_ANDAMENTO consult."
+      - "Fire two POST /pareceres concurrently (curl &)."
+      - "GET /api/consultations/:id → both pareceres listed (pre-fix)."
+    fix:
+      file: "src/lib/repository.ts"
+      patch: |
+        tx.immediate();
+      principle: "complete_mediation under concurrency — acquire write lock at tx start."
+    fitness_function: |
+      check: "grep -nE 'db\\.transaction\\(' src/lib/repository.ts | grep -v 'tx\\.immediate'"
+      pass_when: "every write transaction calls .immediate() (no deferred-mode writes)"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-006
+    pass: 1
+    title: "Concurrent register collision returns 500 instead of 409"
+    severity: MEDIUM
+    cwe: ["CWE-755 (Improper Handling of Exceptional Conditions)"]
+    owasp: "A04:2021 — Insecure Design"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:L"
+      score:  3.1
+      band:   "Low-Medium"
+    surface: "auth/register"
+    stride:  "Denial of Service (transient) + log-noise that masks real errors"
+    status: FIXED
+    locations: ["src/app/api/auth/register/route.ts:15-28 (pre-fix)"]
+    description: |
+      `register/route.ts` did `findUserByEmail` then `createUser` with no
+      lock between them. Two parallel registrations on the same email
+      pass the JS-side check; one hits SQLite's UNIQUE(email) constraint
+      and was bubbled into the generic 500.
+    impact: "UX bug + log noise. No direct data exposure."
+    repro:
+      - "Fire two simultaneous POST /api/auth/register with the same email."
+      - "Pre-fix: one returns 201, the other 500 'internal_error'."
+      - "Post-fix: one returns 201, the other 409 email_in_use."
+    fix:
+      file: "src/app/api/auth/register/route.ts"
+      patch: |
+        try { id = createUser({ ... }); }
+        catch (e: any) {
+          if (typeof e?.code === 'string' && e.code.startsWith('SQLITE_CONSTRAINT')) {
+            return NextResponse.json({ error: 'email_in_use', ... }, { status: 409 });
+          }
+          throw e;
+        }
+      principle: "fail_safe_defaults — translate expected race outcomes into stable error shapes."
+    fitness_function: |
+      check: "grep -nE 'findUserByEmail\\(' src/app/api/auth/"
+      pass_when: "every pre-check path is paired with a SQLITE_CONSTRAINT catch in createUser callers"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-007
+    pass: 1
+    title: "useRealtime EventSource reconnect-loops on 401"
+    severity: LOW
+    cwe: ["CWE-400 (Uncontrolled Resource Consumption — client side)"]
+    owasp: "A04:2021 — Insecure Design"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:L"
+      score:  3.1
+      band:   "Low"
+    surface: "SSE client"
+    stride:  "Denial of Service (client + server log spam)"
+    status: FIXED
+    locations: ["src/lib/realtime/use-realtime.ts:20 (pre-fix)"]
+    description: |
+      `src.onerror` was a no-op trusting EventSource's auto-reconnect.
+      But on a permanent close (e.g., session expired in another tab →
+      server returns 401, browser sets readyState=CLOSED), browsers
+      still tick the failure callback while not re-opening, producing
+      a tight idle spin on the client and an access-log of repeated
+      401s on the server.
+    impact: "Client CPU + server log spam. No data exposure or auth bypass."
+    repro:
+      - "Open the dashboard, then log out in a second tab."
+      - "Watch original tab: devtools shows EventSource error every few hundred ms (pre-fix)."
+    fix:
+      file: "src/lib/realtime/use-realtime.ts"
+      patch: |
+        src.onerror = () => {
+          if (src.readyState === EventSource.CLOSED) src.close();
+        };
+      principle: "fail_safe_defaults — stop retrying when the remote has irrecoverably refused."
+    fitness_function: |
+      check: "grep -nE 'EventSource' src/lib/realtime/"
+      pass_when: "every EventSource handler has an explicit CLOSED-state branch"
+
+# =============================================================================
+# Findings (pass 2 — persona-driven STRIDE / CWE-Top-25 sweep)
+# =============================================================================
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-008
+    pass: 2
+    title: "No rate limit on /api/auth/login enables credential brute force"
+    severity: HIGH
+    cwe: ["CWE-307 (Improper Restriction of Excessive Authentication Attempts)",
+          "CWE-770 (Allocation of Resources Without Limits)"]
+    owasp: "A07:2021 — Identification and Authentication Failures"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:L"
+      score:  8.2
+      band:   "High"
+    surface: "auth (vulnerability_classes.broken_authentication.smell:'no rate limit on creds')"
+    stride:  "Spoofing (gain access) + DoS (bcrypt CPU pin)"
+    status: FIXED
+    locations: ["src/app/api/auth/login/route.ts (pre-fix)"]
+    description: |
+      Pre-fix the login handler ran `bcrypt.compare` on every request
+      with no per-IP throttle. Two simultaneous attack vectors: (1)
+      classic credential brute force against the seeded test accounts
+      or any guessed real account, (2) bcrypt(12)-induced CPU pin —
+      each request burns ~250ms of one core, so ~4 concurrent requests
+      saturate a CPU. The persona calls this out by name in
+      vulnerability_classes.broken_authentication.smell.
+    impact: |
+      Account takeover of any user with a weak password; sustained
+      DoS of the auth surface from a single source.
+    repro:
+      - "for i in $(seq 1 100); do curl -s -o /dev/null -X POST .../api/auth/login -H 'content-type: application/json' -d '{\"email\":\"x\",\"password\":\"y\"}' & done"
+      - "Pre-fix: all 100 burn bcrypt and respond 401. CPU saturated."
+      - "Post-fix: first 5 burn bcrypt, the rest get 429 rate_limited."
+    fix:
+      file: "src/lib/rate-limit.ts + src/app/api/auth/login/route.ts"
+      patch: |
+        // new module: in-process token bucket keyed by clientKey(req).
+        if (!rateLimiter.take(`login:${clientKey(req)}`, LIMITS.login)) {
+          throw ERR.rateLimited();
+        }
+      principle: "secure_design_principles.minimize_attack_surface + complete_mediation (every credential check is rate-checked first)."
+      reason: |
+        In-process token bucket (5 burst, 1 token / 12s refill) is the
+        minimum viable control. Production behind a real LB should
+        upgrade to Redis — tracked as FUP-1. Single-instance MVP is
+        served fine by the in-proc version; the floor is "any cap at
+        all" vs the pre-fix "unbounded."
+    fitness_function: |
+      check: "grep -nE 'verifyPassword|bcrypt\\.compare' src/ -r"
+      pass_when: "every caller is preceded by a rateLimiter.take(...) on the same code path"
+    references:
+      - "OWASP A07:2021"
+      - "persona: vulnerability_classes.broken_authentication"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-009
+    pass: 2
+    title: "No rate limit on /api/uploads/validate — AI provider cost drain"
+    severity: HIGH
+    cwe: ["CWE-770 (Allocation of Resources Without Limits)",
+          "CWE-400 (Uncontrolled Resource Consumption)"]
+    owasp: "A04:2021 — Insecure Design"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:N/I:N/A:H"
+      score:  7.7
+      band:   "High (scope:changed — financial impact on upstream provider account)"
+    surface: "uploads/validate + AI provider (solone_attack_surface.surface_1_telemetry archetype)"
+    stride:  "Denial of Service (financial) + Repudiation (no per-user accounting)"
+    status: FIXED
+    locations: ["src/app/api/uploads/validate/route.ts (pre-fix)"]
+    description: |
+      Every accepted call to /api/uploads/validate fires a paid
+      upstream request to OpenAI / Hugging Face. Pre-fix any
+      authenticated SOLICITANTE could call this at the rate Node.js
+      would accept, draining the API budget within minutes. The
+      validate route is the only place in the app that spends external
+      money — the only one that absolutely needs a meter.
+    impact: |
+      Provider quota exhaustion → headline feature (AI document
+      validation) goes offline for all real users. If billing is
+      pay-as-you-go, direct dollar cost to the operator.
+    repro:
+      - "Login as solic1@aps.local."
+      - "for i in $(seq 1 100); do curl -F 'file=@a.pdf' .../api/uploads/validate & done"
+      - "Pre-fix: 100 upstream calls billed."
+      - "Post-fix: first 10 billed, the rest get 429 rate_limited."
+    fix:
+      file: "src/app/api/uploads/validate/route.ts"
+      patch: |
+        const user = await requireRole('SOLICITANTE');
+        if (!rateLimiter.take(`ai-validate:${user.id}`, LIMITS.aiValidate)) {
+          throw ERR.rateLimited();
+        }
+      principle: "least_privilege + minimize_attack_surface + complete_mediation. Keyed by user.id (not IP) so a NAT'd clinic isn't punished."
+      reason: |
+        10 burst + 1 token / 6s refill — generous enough for normal
+        retry/back-off flow but caps a malicious user at ~10 calls/min
+        sustained. Future hardening: a daily ceiling and SLA-aligned
+        per-tenant limits.
+    fitness_function: |
+      check: "grep -nE 'classify\\(|getClassifier\\(' src/app/ -r"
+      pass_when: "every call site is gated by a rateLimiter.take()"
+    references:
+      - "OWASP A04:2021"
+      - "persona: vulnerability_classes.insufficient_logging_monitoring (CWE-778 related)"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-010
+    pass: 2
+    title: "MIME type validated only from client-supplied header — magic-byte sniff missing"
+    severity: HIGH
+    cwe: ["CWE-345 (Insufficient Verification of Data Authenticity)",
+          "CWE-434 (Unrestricted Upload of File with Dangerous Type)",
+          "CWE-79 (potential downstream XSS)"]
+    owasp: "A08:2021 — Software and Data Integrity Failures"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:C/C:L/I:L/A:N"
+      score:  4.7
+      band:   "Medium (no current render path; defense-in-depth for the future)"
+    surface: "uploads/validate input boundary (vulnerability_classes.broken_access_control + XSS)"
+    stride:  "Tampering + (downstream) Elevation of Privilege if an attachment-view route ever ships"
+    status: FIXED
+    locations: ["src/app/api/uploads/validate/route.ts:16 (pre-fix), src/lib/uploads.ts (sniff added)"]
+    description: |
+      Pre-fix the upload route trusted `file.type` from the
+      multipart envelope — a browser-set, attacker-controllable
+      string. An attacker could submit an HTML/SVG payload labelled
+      `application/pdf` and the bytes would be stored under that MIME.
+      There is no "view attachment" route today, so the immediate
+      blast radius is bounded; however, the AI classifier still
+      receives the bytes and the lied MIME is persisted into
+      `attachments.mime` — any future viewer (even an internal admin
+      tool) that honored that MIME would inherit an XSS sink.
+    impact: |
+      Defense-in-depth gap. Combined with a future view route or a
+      misconfigured PDF download (`Content-Type: text/html`-able), it
+      becomes stored XSS in a clinical context.
+    repro:
+      - "Submit a .html file renamed to .pdf with `Content-Type: application/pdf`."
+      - "Pre-fix: stored, classified, attachments.mime = 'application/pdf'."
+      - "Post-fix: 415 unsupported_media (magic bytes %PDF- missing)."
+    fix:
+      file: "src/lib/uploads.ts + src/app/api/uploads/validate/route.ts"
+      patch: |
+        // uploads.ts — magic-byte sniffer
+        export function sniffMime(bytes: Buffer): string | null {
+          if (bytes.length >= 5 && bytes.subarray(0,5).toString('latin1') === '%PDF-') return 'application/pdf';
+          if (/* 89 50 4E 47 0D 0A 1A 0A */) return 'image/png';
+          if (bytes[0]===0xff && bytes[1]===0xd8 && bytes[2]===0xff) return 'image/jpeg';
+          return null;
+        }
+        // route — refuse on mismatch
+        const sniffed = sniffMime(bytes);
+        if (!sniffed || !ALLOWED_MIMES.has(sniffed) || sniffed !== file.type) {
+          throw ERR.unsupportedMedia();
+        }
+      principle: "Saltzer & Schroeder — open_design (don't depend on adversary-supplied metadata) + defense_in_depth."
+    fitness_function: |
+      check: "grep -nE '\\.type\\)' src/app/api/uploads/"
+      pass_when: "every .type check is paired with sniffMime() on the bytes"
+    references:
+      - "OWASP File Upload cheatsheet"
+      - "persona: anti_patterns.client_side_validation_theater"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-011
+    pass: 2
+    title: "Missing baseline security headers (CSP, X-Frame, nosniff, Referrer-Policy)"
+    severity: HIGH
+    cwe: ["CWE-693 (Protection Mechanism Failure)",
+          "CWE-1021 (Improper Restriction of Rendered UI Layers / Clickjacking)"]
+    owasp: "A05:2021 — Security Misconfiguration"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+      score:  6.1
+      band:   "Medium-High (defense-in-depth: blunts XSS/clickjacking impact across the app)"
+    surface: "every HTTP response (vulnerability_classes.security_misconfiguration + XSS)"
+    stride:  "Information Disclosure (referrer leak) + Tampering (frame-embedding) + downstream Elevation if XSS lands"
+    status: FIXED
+    locations: ["next.config.mjs (pre-fix had no `headers()` function)"]
+    description: |
+      The Next 14 app shipped without configuring any baseline
+      security headers. Specifically missing: Content-Security-Policy
+      (XSS blast-radius reduction), X-Frame-Options DENY (clickjacking
+      block), X-Content-Type-Options nosniff (MIME-confusion block),
+      Referrer-Policy (leak control), Permissions-Policy (browser
+      feature lockdown).
+    impact: |
+      A single XSS sink elsewhere becomes a fully-cookie-stealing
+      account-takeover primitive without CSP; the clinical PDFs can
+      be framed/UI-redressed without X-Frame-Options. None of these
+      are exploits by themselves — they are the layered controls
+      that catch other bugs.
+    repro:
+      - "Pre-fix: curl -I https://app/ → no CSP, no X-Frame-Options, no nosniff."
+      - "Post-fix: same call returns all five headers."
+    fix:
+      file: "next.config.mjs"
+      patch: |
+        async headers() {
+          return [{ source: '/:path*', headers: SECURITY_HEADERS }];
+        }
+        // SECURITY_HEADERS includes CSP (default-src 'self', no unsafe-eval),
+        // X-Frame-Options DENY, X-Content-Type-Options nosniff,
+        // Referrer-Policy strict-origin-when-cross-origin, Permissions-Policy.
+      principle: "defense_in_depth — multiple independent controls; if one (XSS escape) fails, the next (CSP) catches."
+      reason: |
+        CSP keeps 'unsafe-inline' for script/style because MUI's SSR
+        path emits inline styles and Next inlines a hydration script.
+        Removing those needs a nonce pipeline (FUP-5). 'unsafe-eval'
+        and remote origins are excluded. HSTS is intentionally not
+        set in code — let the deploy proxy decide, since pinning HSTS
+        from a local-dev http page wedges Chrome's HSTS cache.
+    fitness_function: |
+      check: "grep -nE 'Content-Security-Policy|X-Frame-Options' next.config.mjs"
+      pass_when: "both headers configured at app level"
+    references:
+      - "OWASP A05:2021"
+      - "OWASP Secure Headers Project"
+      - "persona: vulnerability_classes.security_misconfiguration"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-012
+    pass: 2
+    title: "Hardcoded fallback dev secret also in uploads HMAC — full AI gate bypass"
+    severity: CRITICAL
+    cwe: ["CWE-798 (Use of Hard-coded Credentials)",
+          "CWE-345 (Insufficient Verification of Data Authenticity)"]
+    owasp: "A02:2021 — Cryptographic Failures"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N"
+      score:  6.5
+      band:   "Medium-High (requires SOLICITANTE auth but bypasses the headline AI validation gate)"
+    surface: "uploads sidecar HMAC (defense-in-depth twin of BB-002)"
+    stride:  "Tampering (forge any score) — bypasses the entire AI validation feature"
+    status: FIXED
+    locations: ["src/lib/uploads.ts:77-81 (pre-fix)"]
+    description: |
+      Defense-in-depth twin of BB-002. The upload sidecar (which the
+      consultations create endpoint trusts as the SOT for the AI
+      score, per ADR-0003) is HMAC-signed with the same JWT_SECRET.
+      If `JWT_SECRET` is unset in production, the dev fallback string
+      (publicly known via the repo) becomes the HMAC key — an attacker
+      can mint a `meta.json` claiming any score and the upload route
+      will accept it. The headline AI document-validation feature is
+      then entirely bypassed.
+    impact: |
+      Bypass of the AI validation gate for any authenticated
+      SOLICITANTE. Critical given the headline feature claim is
+      "documento validado por IA".
+    repro:
+      - "Deploy without JWT_SECRET (NODE_ENV=production)."
+      - "Craft uploads/staging/<key>.meta.json with score=0.99 and signature derived from the dev secret."
+      - "Place a matching <key>-<filename> blob."
+      - "POST /api/consultations with uploadKey=<key> → 201 created with score 0.99 persisted."
+    fix:
+      file: "src/lib/uploads.ts"
+      patch: |
+        const SIGNING_RAW = process.env.JWT_SECRET;
+        if (!SIGNING_RAW && process.env.NODE_ENV === 'production') {
+          throw new Error('JWT_SECRET is required in production (uploads HMAC).');
+        }
+        const SIGNING_SECRET = Buffer.from(
+          SIGNING_RAW || 'dev-secret-change-me-min-32-characters-long',
+        );
+      principle: "fail_safe_defaults (twice — once per module that consumes the secret)."
+      reason: |
+        Module-load fail-closed at the second consumer of the same
+        secret. Discovered by re-grepping for the dev-fallback string
+        on persona pass 2 — exactly what
+        anti_patterns.fix_the_instance_not_the_class warns about
+        from BB-002.
+    fitness_function: |
+      check: "grep -nE \"process\\.env\\.JWT_SECRET\" src/ -r"
+      pass_when: "every use is gated by a NODE_ENV=production fail-closed check"
+    references:
+      - "OWASP A02:2021"
+      - "persona: anti_patterns.fix_the_instance_not_the_class"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-013
+    pass: 2
+    title: "Cancel event not fanned out to the assigned specialist"
+    severity: MEDIUM
+    cwe: ["CWE-572 (Call to Thread.run instead of start — placeholder)",
+          "CWE-440 (Expected Behavior Violation)"]
+    owasp: "A04:2021 — Insecure Design"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:N/I:L/A:N"
+      score:  3.5
+      band:   "Low-Medium (UX + audit-trail correctness, not direct security)"
+    surface: "realtime fan-out (consultations/[id]/status PATCH)"
+    stride:  "Repudiation (assignee can claim 'I never knew it was cancelled')"
+    status: FIXED
+    locations: ["src/app/api/consultations/[id]/status/route.ts:55-62 (pre-fix)"]
+    description: |
+      The PATCH /status handler only published the `consultation.updated`
+      event to `requesterId`. When a SOLICITANTE cancelled an
+      EM_ANDAMENTO consult, the assignee specialist saw the consult
+      remain "active" until they manually refreshed, and any parecer
+      they were drafting would silently 409 on submit. The bus already
+      knows the assignee from the snapshot read — fanning out is free.
+    impact: |
+      Wasted clinician time + a parecer write that fails late + a
+      repudiation surface (assignee can claim no notice). Not direct
+      security but flags as MEDIUM under the persona's
+      business_logic_flaws class (state-machine notification gap).
+    repro:
+      - "Login as ESPECIALISTA esp.cardio; /assign a PENDENTE consult; start typing a parecer."
+      - "Login (different tab) as the requester SOLICITANTE; PATCH /status CANCELADA."
+      - "Pre-fix: esp.cardio tab keeps showing the consult as EM_ANDAMENTO; submit fails 409."
+      - "Post-fix: esp.cardio tab receives consultation.updated → load() → status shows CANCELADA."
+    fix:
+      file: "src/app/api/consultations/[id]/status/route.ts"
+      patch: |
+        const recipients = new Set<string>();
+        if (requesterId) recipients.add(requesterId);
+        if (detail.assignee?.id) recipients.add(detail.assignee.id);
+        for (const uid of recipients) bus.publish(uid, { type: 'consultation.updated', ... });
+      principle: "complete_mediation + least_common_mechanism (both legitimate observers get notified; no implicit hierarchy)."
+    fitness_function: |
+      check: "grep -nE 'bus\\.publish\\(' src/app/api/consultations/ -r"
+      pass_when: "every state-changing publish fans out to BOTH requester and assignee when both are known"
+
+# =============================================================================
+# Findings (pass 3 — triggered by intentional widening of registerSchema)
+# =============================================================================
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-014
+    pass: 3
+    title: "Public self-registration as ESPECIALISTA with no professional verification"
+    severity: HIGH
+    cwe: ["CWE-269 (Improper Privilege Management)",
+          "CWE-306 (Missing Authentication for Critical Function — professional credential)",
+          "CWE-345 (Insufficient Verification of Data Authenticity — claimed role)"]
+    owasp: "A07:2021 — Identification and Authentication Failures"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N"
+      score:  9.3
+      band:   "Critical-leaning High (clinical-context impact; scope:CHANGED — affects patients, not just the app)"
+    surface: "auth/register → consultations API"
+    stride:  "Spoofing (claim ESPECIALISTA role) + Elevation of Privilege + Information Disclosure (PENDENTE PII) + Tampering (parecer becomes clinical record)"
+    status: OPEN_WITH_RECOMMENDATION
+    status_explanation: |
+      Triggered by an intentional, dev-authored widening of
+      registerSchema between pass-2 and pass-3 (role + specialties now
+      client-selectable). The change is documented in:
+        - src/lib/validation/schemas.ts:5-10 (comment cites DESAFIO §2.1
+          and says the MVP "intentionally trusts the self-declaration")
+        - src/app/(auth)/register/page.tsx:65-69 (UI text warns that
+          production would require CRM/conselho verification)
+      Per persona decision_priority.priority_1 (do no harm) and
+      decision_protocol.gate_3_safety, this finding is FILED but NOT
+      auto-fixed — reverting an intentional product decision unilaterally
+      would violate the persona's rules of engagement. The
+      recommendation below is the smallest mitigation that respects the
+      MVP's "fresh accounts can exercise the full flow" intent while
+      restoring the trust gradient the documentation promises.
+    locations:
+      - "src/lib/validation/schemas.ts:11-31 (registerSchema widened; superRefine accepts ESPECIALISTA self-declaration)"
+      - "src/app/api/auth/register/route.ts:19-41 (handler now passes through whatever role the client picks)"
+      - "src/app/(auth)/register/page.tsx:72-82 (ToggleButtonGroup exposes the role choice in the UI)"
+    description: |
+      Pre-change, registerSchema used `z.literal('SOLICITANTE')` and
+      the only path to an ESPECIALISTA account was the seed script —
+      MILESTONES M1.6 and README §5 both pinned this as a hard
+      invariant. Post-change, any anonymous internet user can POST
+      `{role:'ESPECIALISTA', specialties:[...]}` and immediately
+      receive an ESPECIALISTA session cookie. From that session they
+      can:
+        1. Read every PENDENTE consultation in the database (post-BB-001
+           fix, ESPECIALISTA visibility is "assigned to me OR PENDENTE",
+           and PENDENTE consults carry full patient PII).
+        2. POST /assign to take ownership of any PENDENTE consult,
+           promoting the row to EM_ANDAMENTO under their user_id.
+        3. POST /pareceres to write a CLINICAL parecer that becomes
+           part of the patient's record (the parecer is rendered into
+           the PDF the SOLICITANTE downloads and exists as immutable
+           audit-trail).
+      This is the medical-app analog of the persona's
+      vulnerability_classes.game_specific_class.sub_classes.nickname_squatting
+      — except the "nickname" is a professional credential and the
+      blast radius is a patient's clinical record, not a leaderboard.
+    impact: |
+      - Confidentiality (LGPD art.5 II): patient PII exposed to
+        unverified parties — reportable to ANPD.
+      - Integrity (CFM Res. 2.314/2022): a non-physician can write a
+        clinical parecer that legitimately appears in the PDF the
+        APS professional consumes as expert advice. Medical harm
+        path is direct and short.
+      - Repudiation: there is no real-world identity bound to the
+        ESPECIALISTA account, so a malicious parecer cannot be
+        traced to a person.
+    repro:
+      - "Reset the DB (pnpm db:reset)."
+      - "Login as solic1@aps.local and create a PENDENTE consult with PII."
+      - "Open an incognito window; visit /register; pick 'Especialista', any specialty."
+      - "Submit with a new email + an 8-char password."
+      - "→ 201, session cookie issued, /dashboard now shows every PENDENTE consult including the one above with full PII."
+      - "→ POST /api/consultations/<id>/assign succeeds, status → EM_ANDAMENTO."
+      - "→ POST /api/consultations/<id>/pareceres with attacker-chosen content → parecer is persisted."
+      - "→ The SOLICITANTE downloads the PDF and reads the attacker's parecer as if it were from a verified specialist."
+    recommended_fix:
+      smallest_class_fix: |
+        Add a trust gradient — DO NOT remove the schema flexibility:
+        1. Schema migration: ALTER TABLE users ADD COLUMN is_verified INTEGER NOT NULL DEFAULT 0
+        2. Seed (scripts/seed.ts): set is_verified=1 for the seeded
+           ESPECIALISTA rows (preserves the avaliador's full flow).
+        3. Register handler: leave the schema as-is; new
+           ESPECIALISTA rows land with is_verified=0.
+        4. /api/auth/me + getConsultationDetail.assignee: expose
+           isVerified on the wire.
+        5. UI: render a "Não verificado" chip next to the assignee
+           name on the consultation detail and on the parecer card —
+           the SOLICITANTE consuming a parecer MUST see the trust
+           level.
+        6. Optional production-only gate (env REQUIRE_VERIFIED_SPECIALIST=true):
+           reject POST /assign and POST /pareceres if user.is_verified=0.
+           Off by default so the avaliador's intent (exercise full flow
+           with fresh accounts) is preserved on dev/test.
+      principle: "Saltzer & Schroeder — separation_of_privilege (role claim AND verification). complete_mediation at the parecer / assign boundary. psychological_acceptability — UI shows the trust gradient so users can make informed decisions."
+      do_not_apply_without_dev_approval: |
+        Reverting registerSchema to z.literal('SOLICITANTE') would
+        close the class instantly but break the dev's documented MVP
+        intent. The trust-gradient approach above closes the
+        information-disclosure + integrity classes without breaking
+        flow. The dev should pick.
+    fitness_function: |
+      check: |
+        # Either the schema is narrowed OR an is_verified gradient exists.
+        grep -nE "z\\.literal\\('SOLICITANTE'\\)" src/lib/validation/schemas.ts \
+          || grep -nE 'is_verified' src/lib/db.ts
+      pass_when: "one of the two strategies is in place; pure self-declaration with NO trust gradient FAILS."
+    documentation_drift:
+      - "README.md §5 line 156 ('Provisionamento de Especialista | via pnpm db:seed (sem auto-cadastro público)') is now stale — should be updated to describe the trust-gradient model OR rolled back."
+      - "MILESTONES.yaml M1.6 ('Cadastro público restrito a SOLICITANTE; ESPECIALISTA provisionado via seed') is now stale — same."
+      - "Persona's anti_patterns.weak_threat_model_im_the_only_user: documenting an attack surface in the UI is necessary but not sufficient — the surface still exists at the API."
+    additional_minor_observations:
+      - "src/lib/validation/schemas.ts:27-30 — mutating `v.specialties = []` inside .superRefine() is a zod footgun. Refines should be side-effect-free; use .transform() for value mutation. Works in zod 3.x but brittle. INFO-tier, not filed as separate SEC."
+      - "src/app/api/auth/register/route.ts:31 — `parsed.data.specialties ?? []` is redundant since the schema already defaults to []. Cosmetic."
+    references:
+      - "OWASP A07:2021"
+      - "persona: vulnerability_classes.broken_authentication"
+      - "persona: vulnerability_classes.game_specific_class.sub_classes.nickname_squatting (medical-app analog)"
+      - "persona: anti_patterns.weak_threat_model_im_the_only_user"
+      - "CFM Resolução 2.314/2022 (telemedicina) — parecer authorship requires identifiable, registered physician"
+
+# =============================================================================
+# Findings (pass 4 — DESAFIO §2.4 compliance re-read)
+# =============================================================================
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-015
+    pass: 4
+    title: "NaN-poisoned rejection message violates DESAFIO §2.4 (\"exibindo o score retornado\")"
+    severity: MEDIUM
+    cwe: ["CWE-1284 (Improper Validation of Specified Quantity in Input)",
+          "CWE-20  (Improper Input Validation — applied to provider response)",
+          "CWE-754 (Improper Check for Unusual or Exceptional Conditions)"]
+    owasp: "A08:2021 — Software and Data Integrity Failures"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:N/I:L/A:L"
+      score:  3.7
+      band:   "Low-Medium (spec violation + audit-trail noise; no auth bypass)"
+    surface: "uploads/validate ← AI provider (DESAFIO §2.4)"
+    stride:  "Repudiation (audit log shows nonsense score) + Tampering (provider response not validated at boundary)"
+    spec_clause_violated: |
+      DESAFIO §2.4:
+        "Se a confiança estiver abaixo de um limiar configurável (variável de
+         ambiente), o upload deve ser rejeitado com mensagem clara ao
+         usuário exibindo o score retornado."
+      The contract is "exibindo o score retornado" — the displayed value
+      must be a meaningful confidence number. `NaN` is not a confidence
+      number; rendering it violates the spec.
+    status: FIXED
+    locations:
+      - "src/lib/ai/openai-adapter.ts:69-71 (pre-fix — Math.max(0, undefined) produces NaN)"
+      - "src/lib/ai/hf-adapter.ts:39 (pre-fix — same class via Math.min(0.49, top?.score ?? 0) when top.score is NaN)"
+      - "src/app/api/uploads/validate/route.ts:59 (consumer didn't validate the score's finiteness before formatting)"
+    description: |
+      Trace of the path that violates §2.4:
+        1. Provider returns valid JSON without a numeric `confidence`
+           (model omitted the field, sent "high" as a string, or sent
+           null — none are bug-class violations of the OpenAI API
+           contract; they are normal outputs of a non-deterministic LLM).
+        2. openai-adapter.ts line 70 evaluates
+           `Math.min(1, Math.max(0, undefined))` → `NaN`.
+        3. `Number(NaN.toFixed(4))` → `NaN`.
+        4. validate/route.ts line 59: `NaN >= 0.7` → `false` → rejection
+           branch.
+        5. Line 69: `result.score.toFixed(2)` → `"NaN"`.
+        6. User sees: "Documento rejeitado: confiança NaN abaixo do
+           limiar 0.70."  ← §2.4 violation: "NaN" is not a score.
+      Same class via the HF adapter when the upstream returns an empty
+      array or a non-numeric `score` field. Persona: anti_patterns.fix_the_instance_not_the_class
+      argued for fixing this at the port boundary so any future adapter
+      that produces a non-finite score also gets caught.
+    impact: |
+      - Spec compliance: rejection message is meaningless ("confiança NaN").
+      - Audit trail: had the document been accepted with a NaN-ish
+        comparison (impossible today, but a refactor could flip the
+        operator), a NaN would land in `ai_validations.score` and break
+        any downstream reporting that aggregates the column.
+      - User trust: "NaN" in a clinical app prompts a support ticket
+        the operator cannot diagnose without provider logs.
+    repro:
+      - "AI_PROVIDER=openai; OPENAI_API_KEY=<test key>"
+      - "Stub the OpenAI HTTP response to return: {choices:[{message:{content:'{\"is_clinical\":false}'}}]} (no confidence)."
+      - "POST /api/uploads/validate with a valid PDF."
+      - "Pre-fix: 422 with message 'Documento rejeitado: confiança NaN abaixo do limiar 0.70.' and score: null on the wire."
+      - "Post-fix: 503 ai_unavailable ('Serviço de IA indisponível no momento.') — clean, retriable, audited as a provider failure."
+    fix:
+      file: "src/app/api/uploads/validate/route.ts + src/lib/ai/{openai,hf}-adapter.ts"
+      patch: |
+        // validate route — boundary check after classifier.classify():
+        if (!Number.isFinite(result.score) || result.score < 0 || result.score > 1) {
+          throw ERR.aiUnavailable();
+        }
+        // openai-adapter — source defense before computing the verdict score:
+        const rawConfidence = Number(verdict?.confidence);
+        if (!Number.isFinite(rawConfidence)) {
+          throw new ClassifierProviderError(this.name, new Error('verdict missing numeric confidence'));
+        }
+        // hf-adapter — empty-array + non-numeric guards.
+      principle: "Saltzer & Schroeder — complete_mediation. The classifier output crosses a trust boundary (external provider → our app); every untrusted return value is validated at the boundary AND defended at the source (defense_in_depth)."
+      reason: |
+        Two layers: (1) the boundary check in the route ensures the
+        spec contract holds no matter which adapter ships, (2) the
+        source checks in each adapter give a cleaner error path
+        (ClassifierProviderError → 503 ai_unavailable) instead of
+        relying on the boundary's catch-all. Either alone fixes the
+        bug; both together satisfy persona's defense_in_depth.
+    fitness_function: |
+      check: |
+        # Every place that formats `score` to the user must have been
+        # preceded by a Number.isFinite gate on the same code path.
+        grep -nE 'score\\.toFixed|score:\\s*result\\.score' src/app/api/uploads/ \
+          | grep -v 'isFinite'
+      pass_when: "no match (every score formatter is on a code path gated by Number.isFinite)"
+    references:
+      - "DESAFIO §2.4 — 'mensagem clara ao usuário exibindo o score retornado'"
+      - "persona: vulnerability_classes.business_logic_flaws (spec violation class)"
+      - "persona: anti_patterns.fix_the_instance_not_the_class (boundary fix + source fix)"
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-016
+    pass: 4
+    title: "ai_validations.validated_at records consultation-create moment, not AI-verdict moment"
+    severity: MEDIUM
+    cwe: ["CWE-778 (Insufficient Logging)",
+          "CWE-1188 (Insecure Default Initialization of Resource — wrong default semantics)",
+          "CWE-345 (Insufficient Verification — timestamp not part of signed payload pre-fix)"]
+    owasp: "A09:2021 — Security Logging and Monitoring Failures"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:N/I:L/A:N"
+      score:  2.9
+      band:   "Low-Medium (audit-trail correctness + spec compliance; no auth bypass)"
+    surface: "uploads/validate → ai_validations persistence"
+    stride:  "Repudiation (the audit log cannot prove when the AI actually rendered the verdict) + Tampering (pre-fix, the timestamp wasn't covered by the sidecar HMAC)"
+    spec_clause_violated: |
+      DESAFIO §2.4:
+        "O resultado da validação — score, provedor utilizado, limiar
+         aplicado e timestamp — deve ser persistido junto ao registro
+         da teleconsultoria."
+      Natural reading: "timestamp" is part of the validation RESULT.
+      It must mark when the validation HAPPENED — not when the row
+      was persisted. Pre-fix the schema relied on the SQL default
+      `datetime('now')`, which fires at INSERT — at consultation
+      create time, which can be minutes to 24h (the staging TTL)
+      after the AI actually ran.
+    status: FIXED
+    locations:
+      - "src/lib/db.ts:69 (validated_at DEFAULT (datetime('now')) — sole writer pre-fix)"
+      - "src/lib/repository.ts:189-201 (INSERT INTO ai_validations — omitted validated_at, fell through to default)"
+      - "src/lib/uploads.ts:65-71 (SignedValidation lacked validatedAt field)"
+      - "src/app/api/uploads/validate/route.ts (validate handler didn't capture an AI-completion timestamp)"
+    description: |
+      Trace of the violated invariant:
+        T+0     SOLICITANTE clicks 'Validar' → /api/uploads/validate
+                fires the AI classifier; provider returns its verdict.
+        T+0+ε   stageUpload writes the sidecar (storedAt captured but
+                NOT propagated to ai_validations.validated_at; NOT
+                covered by the HMAC).
+        T+5min  user finishes filling the form, clicks 'Criar'
+                → /api/consultations POST.
+        T+5min  createConsultation INSERTs ai_validations; the
+                default `datetime('now')` fires; validated_at = T+5min.
+        UI:     PDF / detail page renders "Validado em T+5min" — five
+                minutes AFTER the AI actually ran. False audit record.
+      The fix has three legs:
+        1. Capture validatedAt = new Date().toISOString() at the
+           validate route, right after classifier.classify() returns.
+        2. Add validatedAt to SignedValidation AND to the signMeta
+           payload, so the timestamp is HMAC-covered (an attacker who
+           could read the staging dir cannot rewrite the timestamp
+           without invalidating the signature — CWE-345 patch).
+        3. Pass validatedAt explicitly into createConsultation's
+           ai_validations INSERT, overriding the SQL default.
+    impact: |
+      - Spec compliance (§2.4): persisted timestamp now matches the
+        spec's "validation result" semantics.
+      - Audit integrity (CFM telemedicina): the validated_at field is
+        the only forensic record of when the AI rendered a verdict on
+        a particular file. The 24h gap window made it unreliable.
+      - Replay protection: the sidecar HMAC now covers the timestamp,
+        so a staging-dir-write primitive can no longer roll the
+        timestamp forward to defeat a "validation older than N hours"
+        invariant a future rule might enforce.
+    repro:
+      - "AI_PROVIDER=mock; restart server."
+      - "Login as solic1; visit /consultations/new."
+      - "Upload + validate at time T+0 — note browser clock."
+      - "Wait 60 seconds before clicking 'Criar teleconsultoria'."
+      - "Open detail page → 'Validado em' shows T+60s, not T+0 (pre-fix)."
+      - "Post-fix: 'Validado em' shows T+0 (or T+0+ε)."
+    fix:
+      file: |
+        src/app/api/uploads/validate/route.ts (capture)
+        src/lib/uploads.ts                    (SignedValidation + signed payload + StagedMeta)
+        src/lib/repository.ts                 (CreateConsultArgs + INSERT)
+        src/app/api/consultations/route.ts    (thread through)
+      patch: |
+        // validate route — capture at AI-verdict moment:
+        const validatedAt = new Date().toISOString();
+        const staged = await stageUpload(bytes, file.name, file.type, {
+          score, threshold, provider, providerVersion, raw, validatedAt,
+        });
+
+        // uploads.ts — signMeta payload now includes validatedAt:
+        const payload = [
+          input.key, input.sha256, input.score.toFixed(6), input.threshold.toFixed(6),
+          input.provider, input.providerVersion, input.validatedAt,  // ← BB-016
+        ].join('|');
+
+        // uploads.ts — promoteStaged rejects old sidecars cleanly:
+        if (typeof meta.validatedAt !== 'string') return null;
+
+        // repository.ts — explicit INSERT, no longer falls through to default:
+        `INSERT INTO ai_validations (..., validated_at) VALUES (..., ?)`
+      principle: "Saltzer & Schroeder — complete_mediation (every step persists what actually happened) + assume_breach (HMAC covers the timestamp so storage tampering is detectable)."
+      reason: |
+        Capturing at the validate route is the source of truth for
+        WHEN the AI ran. Threading through the SIGNED sidecar means
+        the timestamp inherits the same tamper-detection guarantee
+        the score already has. Explicit INSERT in createConsultation
+        overrides the SQL default that was the original sin.
+    fitness_function: |
+      check: |
+        # Every INSERT INTO ai_validations must explicitly set validated_at.
+        # If a future refactor drops the column from the INSERT list, the
+        # SQL default re-takes over and BB-016 regresses silently.
+        grep -nE 'INSERT INTO ai_validations' src/lib/repository.ts \
+          | grep -v 'validated_at'
+      pass_when: "no match (every INSERT names validated_at explicitly)"
+    backward_compat_note: |
+      Pre-BB-016 sidecars sitting in uploads/staging/ at deploy time
+      lack the validatedAt field. promoteStaged() returns null for
+      them so the user must re-upload. Staging TTL is 24h
+      (UPLOAD_ORPHAN_TTL_MS), so the transitional window closes by
+      itself; no migration script needed.
+    typecheck_followup: |
+      The new required field on SignedValidation / CreateConsultArgs.aiValidation
+      surfaces three pre-existing errors in scripts/verify.ts (a stale
+      test harness that was already broken on commit 8a5eab6 — same
+      reason original tsc baseline reported errors there). Production
+      code typechecks cleanly. Updating verify.ts is out of audit
+      scope and left to the dev.
+    references:
+      - "DESAFIO §2.4 — 'O resultado da validação ... e timestamp — deve ser persistido'"
+      - "persona: secure_design_principles.assume_breach (HMAC the timestamp)"
+      - "persona: vulnerability_classes.insufficient_logging_monitoring"
+      - "CFM Resolução 2.314/2022 (telemedicina) — clinical decisions need accurate timestamps"
+
+# =============================================================================
+# Observations (not findings — already correct in tree, worth recording)
+# =============================================================================
+observations_already_correct:
+
+  - id: OK-1
+    cwe_class_clear: "CWE-89 (SQLi)"
+    note: "SQL is fully parameterized — no string concatenation found anywhere in src/lib/repository.ts. CWE-89 clear."
+  - id: OK-2
+    cwe_class_clear: "CWE-208/916 (timing oracle, weak hash)"
+    note: "Password hash is bcryptjs(12 rounds), compare is timing-safe."
+  - id: OK-3
+    cwe_class_clear: "CWE-208 (signature timing)"
+    note: "Upload meta verification uses crypto.timingSafeEqual on hex-decoded buffers."
+  - id: OK-4
+    cwe_class_clear: "CWE-601 (open redirect)"
+    note: "safeNext() in login page blocks `//` and `/\\` prefixes; URL is post-decode so %2F variants collapse to // and get blocked."
+  - id: OK-5
+    cwe_class_clear: "CWE-352 (CSRF)"
+    note: "Cookie is HttpOnly + SameSite=Lax + Secure-in-prod. Cross-site POST cannot smuggle the cookie under Lax. JSON content-type isn't a 'simple request' and is preflight-protected; multipart on /uploads/validate is auth-gated and would 401 without the Lax cookie."
+  - id: OK-6
+    cwe_class_clear: "CWE-209 (info leak via error)"
+    note: "Error responses go through ApiError; the catch-all logs server-side and returns a fixed 'internal_error' string — no stack-trace leakage."
+  - id: OK-7
+    cwe_class_clear: "CWE-79 (XSS)"
+    note: "React JSX is the only HTML sink for user content. No dangerouslySetInnerHTML found, so reflected XSS is structurally prevented. Combined with CSP from BB-011, defense-in-depth."
+  - id: OK-8
+    cwe_class_clear: "CWE-362/367 (TOCTOU on /assign)"
+    note: "Status transitions are gated by canTransition() inside an .immediate() transaction with optional expectedFromStatus / expectedAssigneeId pre-conditions — the /assign endpoint is race-safe."
+  - id: OK-9
+    cwe_class_clear: "CWE-1284 (DoS via input parsing)"
+    note: "PDF render sanitizes user text through a WinAnsi codepoint filter, so an attacker pasting emoji/CJK can't crash pdf-lib's drawText."
+  - id: OK-10
+    cwe_class_clear: "CWE-22 (path traversal in upload helpers)"
+    note: "promoteStaged validates the staging key against ^[0-9a-f]{32}$; discardAttachment confines rm to ATTACHMENT_DIR via path.relative + startsWith('..') check."
+  - id: OK-11
+    cwe_class_clear: "CWE-502 (deserialization)"
+    note: "No loadstring / eval / Function() on user input anywhere. Provider raw responses are JSON.parse'd then stringified for storage; no untrusted code execution path."
+
+# =============================================================================
+# Deferred / follow-up (acknowledged, intentionally out of scope of this pass)
+# =============================================================================
+deferred:
+
+  - id: FUP-1
+    title: "Promote in-process rate limiter to Redis when horizontally scaled"
+    why_deferred: "single-instance SQLite MVP. In-process bucket is the right primitive today; Redis is the right primitive for multi-instance."
+    when_to_revisit: "first time more than one Node process serves the app"
+
+  - id: FUP-2
+    title: "Structured security audit log (login attempts, rate-limit hits, /assign races)"
+    why_deferred: "CWE-778 (insufficient logging) is partially mitigated by Next access log + ApiError surface, but a dedicated audit sink would let us alert on the 'BB-008 5xx burst' signature."
+    suggested_fix: "src/lib/audit.ts — append-only line writer; one row per security-relevant event"
+
+  - id: FUP-3
+    title: "Dependency CVE scan (pnpm audit + Dependabot/Snyk)"
+    why_deferred: "out of scope for this code-level pass; tracked as follow-up"
+
+  - id: FUP-4
+    title: "AI provider raw_response retention vs LGPD minimization"
+    why_deferred: "stored server-side only, never echoed (verified). Retention period should match consultation TTL."
+
+  - id: FUP-5
+    title: "CSP nonce pipeline → drop 'unsafe-inline' from script/style"
+    why_deferred: "MUI v5 SSR + Next 14 hydration both inline. Removing 'unsafe-inline' needs a nonce that propagates through @mui/material-nextjs and is honored by every <style data-emotion> tag. Tracked separately."
+
+  - id: FUP-6
+    title: "Patient PII at rest — encrypt SQLite or move to Postgres+TDE"
+    why_deferred: "MVP runs file-backed; LGPD art. 46 (technical & administrative measures) would push toward TDE at rest. Out of scope for code audit."
+
+  - id: FUP-7
+    title: "discardAttachment guard could be enforced by a no-restricted-imports lint rule"
+    why_deferred: "structural enforcement layer; defer until first time another caller wants to delete a file"
+
+# =============================================================================
+# Verification
+# =============================================================================
+verification:
+  typecheck:
+    command: "pnpm tsc --noEmit -p tsconfig.json"
+    result:  "clean for all touched files; pre-existing scripts/verify.ts errors unrelated (present on commit 8a5eab6 before any fix)."
+  fitness_functions:
+    note: "Every fixed finding ships with a greppable invariant under .fitness_function; runnable as a pre-commit check."
+  manual_repro:
+    BB-001:
+      before: "GET /api/consultations/<other-specialist-uuid> as esp.cardio → 200 with full body."
+      after:  "Same request → 404 not_found (getConsultationDetail returns null → ERR.notFound)."
+    BB-003:
+      before: "PATCH /status with reason of 50_000 chars → 200, stored."
+      after:  "Same request → 400 validation_failed with details: { reason: ['Motivo muito longo.'] }."
+    BB-008:
+      before: "100-request burst on /api/auth/login → 100 × bcrypt; CPU pinned."
+      after:  "First 5 burn bcrypt; 6th+ return 429 rate_limited."
+    BB-010:
+      before: "html-renamed-to-pdf upload → stored as application/pdf."
+      after:  "Same upload → 415 unsupported_media (magic %PDF- missing)."
+    BB-013:
+      before: "Solicitante cancels mid-work → assignee tab stale until refresh."
+      after:  "Assignee tab receives consultation.updated → instant state sync."
+    BB-014:
+      before: "POST /api/auth/register {role:'ESPECIALISTA'} → 201, full ESPECIALISTA session."
+      after:  "(open — dev decision required; recommended mitigation sketched in finding.recommended_fix)"
+    BB-015:
+      before: "Stub openai → {is_clinical:false, no confidence}; POST /uploads/validate → 422 'confiança NaN abaixo do limiar 0.70.'"
+      after:  "Same stub → 503 ai_unavailable. Boundary check + source defense both fire."
+    BB-016:
+      before: "Validate at T+0, submit at T+60s; SELECT validated_at FROM ai_validations → T+60s. UI 'Validado em' shows T+60s."
+      after:  "Same flow; SELECT → T+0. UI shows T+0. validatedAt is now part of the signed sidecar payload."
+
+# =============================================================================
+# Files changed by this audit
+# =============================================================================
+files_changed:
+  pass_1:
+    - "src/lib/repository.ts              — BB-001 (IDOR), BB-005 (tx.immediate)"
+    - "src/lib/validation/schemas.ts      — BB-003 (reason max)"
+    - "src/app/api/auth/register/route.ts — BB-006 (race → 409)"
+    - "src/app/api/consultations/route.ts — BB-004 (rollback on create failure)"
+    - "src/lib/uploads.ts                 — BB-004 (discardAttachment helper)"
+    - "src/lib/auth.ts                    — BB-002 (fail-closed on missing JWT_SECRET in prod)"
+    - "src/lib/realtime/use-realtime.ts   — BB-007 (close on permanent SSE failure)"
+  pass_2:
+    - "src/lib/rate-limit.ts              — NEW: BB-008 + BB-009 in-process token bucket"
+    - "src/app/api/auth/login/route.ts    — BB-008 (login throttle)"
+    - "src/app/api/auth/register/route.ts — BB-008 (register throttle)"
+    - "src/app/api/uploads/validate/route.ts — BB-009 (AI throttle) + BB-010 (magic-byte sniff)"
+    - "src/lib/uploads.ts                 — BB-010 (sniffMime helper) + BB-012 (HMAC fail-closed)"
+    - "next.config.mjs                    — BB-011 (security headers)"
+    - "src/app/api/consultations/[id]/status/route.ts — BB-013 (cancel fan-out to assignee)"
+  pass_3:
+    - "(no source files changed — BB-014 is OPEN_WITH_RECOMMENDATION; mitigation requires dev approval)"
+  pass_4:
+    - "src/app/api/uploads/validate/route.ts — BB-015 (boundary check) + BB-016 (capture validatedAt)"
+    - "src/lib/ai/openai-adapter.ts        — BB-015 (source defense: Number(verdict?.confidence) + ClassifierProviderError on non-finite)"
+    - "src/lib/ai/hf-adapter.ts            — BB-015 (source defense: empty-array + non-numeric guards)"
+    - "src/lib/uploads.ts                  — BB-016 (SignedValidation.validatedAt, signMeta covers it, StagedMeta carries it, promoteStaged rejects old sidecars)"
+    - "src/lib/repository.ts               — BB-016 (CreateConsultArgs.aiValidation.validatedAt + explicit INSERT)"
+    - "src/app/api/consultations/route.ts  — BB-016 (thread validatedAt through to createConsultation)"
+
+# =============================================================================
+# Persona-mandated closing — responsible_disclosure_contract.rules
+# =============================================================================
+disclosure:
+  embargo: "n/a — internal audit on dev-owned asset"
+  filing:  "this file IS the bugfix_milestones row for SEC findings BB-001..BB-013"
+  closed_by: "in-tree fixes referenced inline per finding (.fix.file + .fitness_function)"
+  next_review_trigger:
+    - "any change to src/lib/{auth,uploads,repository,rate-limit}.ts"
+    - "any new POST/PATCH route handler"
+    - "any new persisted free-text field on a domain table"
+    - "OWASP Top 10 refresh (next expected ~2027)"

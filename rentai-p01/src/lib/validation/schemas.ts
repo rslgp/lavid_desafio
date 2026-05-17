@@ -1,14 +1,34 @@
 import { z } from 'zod';
 import { SPECIALTIES, STATUSES } from '@/types/domain';
 
-// Public self-registration is restricted to SOLICITANTE.
-// ESPECIALISTA accounts are provisioned via seed/admin (see README §5).
-export const registerSchema = z.object({
-  email: z.string().email('E-mail inválido.').transform((s) => s.trim().toLowerCase()),
-  password: z.string().min(8, 'Senha deve ter ao menos 8 caracteres.'),
-  fullName: z.string().min(3, 'Nome muito curto.'),
-  role: z.literal('SOLICITANTE'),
-});
+// Public self-registration accepts both profiles (DESAFIO §2.1).
+// ESPECIALISTA accounts MUST declare at least one specialty.
+// In production, ESPECIALISTA accounts would additionally require CRM
+// verification before being able to receive consultations — documented in
+// README §5 (Limitações conhecidas). The MVP intentionally trusts the
+// self-declaration so the avaliador can exercise the full flow with seeded
+// or fresh accounts.
+export const registerSchema = z
+  .object({
+    email: z.string().email('E-mail inválido.').transform((s) => s.trim().toLowerCase()),
+    password: z.string().min(8, 'Senha deve ter ao menos 8 caracteres.'),
+    fullName: z.string().min(3, 'Nome muito curto.'),
+    role: z.enum(['SOLICITANTE', 'ESPECIALISTA']),
+    specialties: z.array(z.enum(SPECIALTIES)).optional().default([]),
+  })
+  .superRefine((v, ctx) => {
+    if (v.role === 'ESPECIALISTA' && (!v.specialties || v.specialties.length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['specialties'],
+        message: 'Selecione ao menos uma especialidade.',
+      });
+    }
+    if (v.role === 'SOLICITANTE' && v.specialties && v.specialties.length > 0) {
+      // Strip silently — solicitante does not own specialties.
+      v.specialties = [];
+    }
+  });
 
 export const loginSchema = z.object({
   email: z.string().email().transform((s) => s.trim().toLowerCase()),
@@ -31,7 +51,9 @@ export const parecerSchema = z.object({
 
 export const statusPatchSchema = z.object({
   status: z.enum(STATUSES),
-  reason: z.string().optional(),
+  // Free-text reason persists to status_events.reason. Without an upper
+  // bound a single PATCH could write an unbounded blob into the audit log.
+  reason: z.string().max(500, 'Motivo muito longo.').optional(),
 });
 
 export const listQuerySchema = z.object({

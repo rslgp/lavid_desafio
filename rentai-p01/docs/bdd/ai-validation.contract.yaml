@@ -1,0 +1,551 @@
+# =============================================================================
+# ai-validation.contract.yaml
+# -----------------------------------------------------------------------------
+# Single-file primer that turns a zero-context LLM into someone who can ship
+# the AI document-validation feature for ReNTAI-P01 and pass every scenario
+# in `docs/bdd/ai-validation.feature` on the first run.
+#
+# Read this file START TO END before touching:
+#   - src/lib/ai/*
+#   - src/lib/services/validate-upload.ts
+#   - src/lib/uploads.ts        (sidecar lifecycle)
+#   - src/app/api/uploads/validate/route.ts
+#   - src/app/api/consultations/route.ts  (promote-on-create path)
+#
+# Pairing:
+#   - docs/bdd/ai-validation.feature       (the contract, Gherkin)
+#   - docs/guide_ai_validation.md          (the hands-on config walkthrough)
+#   - docs/adr/0003-ai-provider.md         (the architectural rationale)
+#   - BUG_BOUNTY.yaml BB-010/BB-012/BB-015/BB-016  (the regressions to avoid)
+# =============================================================================
+
+meta:
+  artifact_name:   "ai-validation.contract"
+  version:         "1.0.0"
+  authored:        "2026-05-17"
+  spec_clause:     "DESAFIO §2.4 — Validação inteligente de documento"
+  pairs_with:      "docs/bdd/ai-validation.feature  (Gherkin contract this YAML satisfies)"
+  intended_reader: "any LLM (cold start) tasked with implementing or modifying AI document validation in RENTAI-P01"
+  success_when: |
+    The LLM, having read only this file, the .feature, and the listed
+    source files, can:
+      1. Implement the validate route + service from scratch and pass
+         all 7 scenarios in ai-validation.feature.
+      2. Refactor any of those modules without breaking the contract.
+      3. Add a new AI provider (a 4th adapter) by following the
+         hexagonal port without touching the route.
+      4. Diagnose any failing scenario by mapping the failure to a
+         specific rule in this file.
+
+# =============================================================================
+# SPEC TRACE — every DESAFIO §2.4 sentence mapped to enforcement point
+# =============================================================================
+spec_trace:
+
+  s1_clause: "Ao receber o upload, o backend deve acionar um serviço de IA que classifica se o arquivo é um documento clínico legítimo e retorna um score de confiança."
+  s1_enforced_by:
+    - "POST /api/uploads/validate fires the classifier (validateUpload service line 102)"
+    - "ClassifierOutput.score: 0..1 number (classifier-port.ts)"
+    - "Hexagonal port lives in src/lib/ai/classifier-port.ts"
+
+  s2_clause: "O serviço pode ser uma API externa real, um modelo próprio, ou um serviço mockado — desde que a interface seja real, documentada e substituível via configuração."
+  s2_enforced_by:
+    - "DocumentClassifierProvider interface (classifier-port.ts) — the contract"
+    - "Three adapters: src/lib/ai/{mock,openai,hf}-adapter.ts"
+    - "factory.ts selects by env var AI_PROVIDER ∈ {mock, openai, huggingface}"
+    - "ADR-0003 documents the choice; .env.example lists every relevant key"
+
+  s3_clause: "Se a confiança estiver abaixo de um limiar configurável (variável de ambiente), o upload deve ser rejeitado com mensagem clara ao usuário exibindo o score retornado."
+  s3_enforced_by:
+    - "AI_VALIDATION_THRESHOLD env (default 0.7), validated by getThreshold() in factory.ts"
+    - "validateUpload service line 131: `const accepted = result.score >= threshold`"
+    - "On reject: 422 with `score`, `threshold`, and a message literally containing both numbers"
+    - "BB-015 hardening: if score is NaN/Infinity/out-of-range, surface 503 ai_unavailable INSTEAD of formatting a meaningless rejection message"
+
+  s4_clause: "O resultado da validação — score, provedor utilizado, limiar aplicado e timestamp — deve ser persistido junto ao registro da teleconsultoria."
+  s4_enforced_by:
+    - "Schema: src/lib/db.ts — ai_validations(score, provider, provider_version, threshold_applied, validated_at, accepted, raw_response_json)"
+    - "INSERT in src/lib/repository.ts:createConsultation — every field passed explicitly (BB-016 fix; DO NOT rely on SQL default for validated_at)"
+    - "validated_at captured at the AI-verdict moment in validateUpload (NOT at consultation create), HMAC-covered in the sidecar"
+
+# =============================================================================
+# THE 7 SCENARIOS — explicit acceptance criteria + the code path that satisfies them
+# =============================================================================
+scenarios:
+
+  - id: AV-1
+    name: "Anexo clínico é aceito"
+    gherkin_ref: "ai-validation.feature:12"
+    given:
+      env: { AI_PROVIDER: "mock", AI_VALIDATION_THRESHOLD: "0.7" }
+      input: "PDF named 'laudo-cardio.pdf' (any content)"
+    when: "POST /api/uploads/validate multipart 'file'"
+    then:
+      http_status: 200
+      json_must_contain:
+        accepted: true
+        score: ">= 0.7"
+        uploadKey: "32-char lowercase hex"
+    why_this_passes:
+      mock_adapter_rule: "Filename includes 'laudo' or 'clin' → base score 0.92; sha256-derived jitter ∈ [0, 0.099]"
+      code_path: "validateUpload → AcceptedResult → stageUpload → returns key=randomBytes(16).hex"
+    failure_modes_to_test:
+      - "If you change MockClassifier's positive-hint list, this scenario regresses"
+      - "If you change uploadKey generation away from `crypto.randomBytes(16).toString('hex')` the format assertion breaks"
+
+  - id: AV-2
+    name: "Anexo não-clínico é rejeitado com score visível"
+    gherkin_ref: "ai-validation.feature:20"
+    given:
+      env: { AI_PROVIDER: "mock", AI_VALIDATION_THRESHOLD: "0.7" }
+      input: "JPG named 'foto-aleatoria.jpg'"
+    when: "POST /api/uploads/validate"
+    then:
+      http_status: 422
+      json_must_contain:
+        accepted: false
+        score: "< 0.7"
+        threshold: 0.7
+        message_regex: "0\\.\\d{2} abaixo do limiar 0\\.70"
+      filesystem: "uploads/staging/ MUST NOT contain a blob or sidecar for this file"
+    why_this_passes:
+      mock_adapter_rule: "Filename starts with 'foto' → negative hint → base 0.35; even max jitter (0.099) yields 0.449, below 0.7"
+      code_path: "validateUpload → RejectedResult; stageUpload is NOT called → no blob written"
+    spec_invariant_at_risk:
+      - "DESAFIO §2.4 demands the rejection message DISPLAY the score. The literal `${result.score.toFixed(2)}` substring is the load-bearing piece — do not refactor it into i18n that drops the digits."
+      - "BB-015 hardening: if score is non-finite, DO NOT return a 422 with 'NaN'; throw ERR.aiUnavailable() instead."
+
+  - id: AV-3
+    name: "Provedor de IA fora do ar retorna 503"
+    gherkin_ref: "ai-validation.feature:28"
+    given:
+      env: { AI_PROVIDER: "openai" }
+      provider_state: "external HTTP throws ECONNREFUSED (or 5xx, or timeout)"
+    when: "POST /api/uploads/validate"
+    then:
+      http_status: 503
+      json_must_contain:
+        error: "ai_unavailable"
+    why_this_passes:
+      port_contract: "Adapters throw ClassifierTimeoutError | ClassifierProviderError on upstream failure"
+      service_handling: "validateUpload catches both and throws ERR.aiUnavailable() (503)"
+    extension_rule_for_new_adapters: |
+      Any new DocumentClassifierProvider implementation MUST wrap upstream
+      failures into ClassifierProviderError(name, cause) and timeouts into
+      ClassifierTimeoutError(latencyMs). The service catches the typed
+      errors only — bare Error instances bubble to a 500.
+
+  - id: AV-4
+    name: "SOT do veredito — sidecar HMAC-assinado é uma vez só"
+    gherkin_ref: "ai-validation.feature:33"
+    given: "POST /api/uploads/validate returned an `uploadKey` K with accepted=true"
+    when:
+      step_1: "POST /api/consultations with `uploadKey: K` (and a valid body)"
+      step_2: "POST /api/consultations again with the SAME `uploadKey: K`"
+    then:
+      step_1_result:
+        http_status: 201
+        invariant_1: "ai_validations.score === the score the dropzone displayed in step 1"
+        invariant_2: "ai_validations.validated_at === the ISO timestamp captured at validate-time (not consult-create time)"
+        invariant_3: "ai_validations.provider, provider_version, threshold_applied all match the sidecar"
+      step_2_result:
+        http_status: 422
+        json_contains:
+          error: "validation_failed"
+          details: "uploadKey: ['anexo não encontrado, expirado ou adulterado — refaça o upload']"
+    why_this_passes:
+      sidecar_promotion: "promoteStaged() in uploads.ts: (a) verifies HMAC, (b) recomputes sha256, (c) renames blob → uploads/attachments/, (d) DELETES the sidecar."
+      replay_defense: "Because the sidecar is removed in the same call, the second POST reads no sidecar → null → 422."
+    do_not_refactor:
+      - "Do not move sidecar deletion to a later step (transaction commit, cron job). The atomic 'verify + move + delete' inside promoteStaged is the entire replay defense."
+      - "Do not allow promoteStaged to read a sidecar whose key isn't 32-char hex (regex gate); the input filter is part of the contract."
+
+  - id: AV-5
+    name: "Adulterar o sidecar invalida a promoção"
+    gherkin_ref: "ai-validation.feature:40"
+    given: "POST /api/uploads/validate returned uploadKey K and wrote uploads/staging/K.meta.json + uploads/staging/K-<file>"
+    when:
+      attacker_action: "edit uploads/staging/K.meta.json so the score field is 0.05 (or any value)"
+      then: "POST /api/consultations with uploadKey K"
+    then:
+      http_status: 422
+      json_contains:
+        error: "validation_failed"
+      invariant: "no ai_validations row is created with the adulterated score; no attachment is moved"
+    why_this_passes:
+      hmac_payload: |
+        signMeta covers: [key, sha256, score.toFixed(6), threshold.toFixed(6),
+                          provider, providerVersion, validatedAt].join('|')
+        Changing the JSON's `score` makes the recomputed HMAC diverge from
+        the stored `signature` → crypto.timingSafeEqual returns false →
+        promoteStaged returns null → route 422s.
+    do_not_refactor:
+      - "Do not drop any field from the signed payload. Adding new fields is fine; removing breaks the tamper-detection contract."
+      - "Do not use `===` for the signature compare. timingSafeEqual is mandatory (CWE-208 — timing oracle on HMAC)."
+      - "Do not skip the sha256 recompute after the rename — it catches blob-only tampering (the attacker swaps just the bytes without touching the sidecar)."
+
+  - id: AV-6
+    name: "Mock é determinístico para o mesmo input"
+    gherkin_ref: "ai-validation.feature:47"
+    given: "two calls to MockClassifier.classify() with the same {bytes, filename, mime}"
+    when: "score₁ = call1.score; score₂ = call2.score"
+    then:
+      invariant: "score₁ === score₂"
+    why_this_passes:
+      mock_recipe: |
+        score = base + jitter
+          base   = filename-hint lookup (POSITIVE / NEGATIVE / mime fallback)
+          jitter = (parseInt(sha256(bytes).slice(0,4), 16) % 1000) / 10000
+        Both factors are pure functions of (bytes, filename). No
+        Math.random, no Date.now, no env read.
+    do_not_refactor:
+      - "Do not add Math.random / Date.now / process.hrtime to the mock — determinism is the contract a fitness test depends on."
+      - "Do not change the jitter window (currently [0, 0.0999]) without re-tuning POSITIVE/NEGATIVE base values so existing scenarios still cross / clear the threshold."
+
+  - id: AV-7  # implicit scenario from BB-010 hardening
+    name: "MIME spoofing rejeitado por sniff de magic bytes"
+    gherkin_ref: "implicit — added in BB-010 (BUG_BOUNTY.yaml)"
+    given:
+      input: "HTML file renamed `evil.pdf` with multipart Content-Type: application/pdf"
+    when: "POST /api/uploads/validate"
+    then:
+      http_status: 415
+      json_contains:
+        error: "unsupported_media"
+      side_effect: "classifier is NOT called; AI quota NOT consumed"
+    why_this_passes:
+      sniff_rule: "sniffMime(bytes) checks the leading bytes for %PDF- / PNG signature / JPEG marker; mismatch → throw ERR.unsupportedMedia() BEFORE the classifier call."
+    cwe: "CWE-345 / CWE-434 — never trust browser-supplied file.type"
+
+# =============================================================================
+# ARCHITECTURAL CONTRACT — what cannot change without ADR + version bump
+# =============================================================================
+architecture:
+
+  hexagonal_port:
+    file: "src/lib/ai/classifier-port.ts"
+    contract: |
+      interface DocumentClassifierProvider {
+        readonly name: string;
+        classify(input: ClassifierInput): Promise<ClassifierOutput>;
+      }
+      interface ClassifierOutput {
+        score: number;            // 0..1, MUST be finite; out-of-range → adapter throws
+        provider: string;         // stable identifier ('mock' | 'openai' | 'huggingface' | future)
+        providerVersion: string;  // versioned: 'mock@1.0.0', '<model>@<vendor>'
+        raw: unknown;             // raw upstream response, persisted server-side, NEVER echoed to client
+        latencyMs: number;
+      }
+      class ClassifierTimeoutError extends Error { latencyMs }
+      class ClassifierProviderError extends Error { providerName, cause }
+    invariants_consumers_rely_on:
+      - "score is a finite number in [0, 1]"
+      - "provider is a stable string (used for SOT lookups, log aggregation)"
+      - "raw is JSON-serializable (will be stringified into ai_validations.raw_response_json)"
+      - "On any upstream failure, the adapter throws one of the two named error classes — NEVER returns a sentinel score like -1"
+
+  factory_selection:
+    file: "src/lib/ai/factory.ts"
+    rule: |
+      Reads AI_PROVIDER ONCE at first call, caches the adapter. Falls back to
+      'mock' if env is unset or unknown — fail-SAFE default (deterministic, no
+      external calls). Threshold validated via getThreshold(): finite & ∈ [0,1]
+      else 0.7.
+    extension_recipe: |
+      Adding a new adapter (e.g., AI_PROVIDER=anthropic):
+        1. Create src/lib/ai/anthropic-adapter.ts implementing DocumentClassifierProvider
+        2. Register in factory.ts switch
+        3. Add env keys to .env.example (ANTHROPIC_API_KEY, ANTHROPIC_MODEL)
+        4. Add an ADR row to docs/adr/0003-ai-provider.md
+        5. Re-run scripts/verify.ts → all 7 scenarios still green
+      The route / service / sidecar / SQL do NOT change. That's the value of the port.
+
+  sot_signed_sidecar:
+    rationale: "ADR-0003 §'Single source of truth para o veredito da IA'"
+    rule: |
+      The score the SOLICITANTE sees in the dropzone === the score persisted
+      in ai_validations. Achieved by HMAC-signing the validation payload at
+      validate-time and verifying at consultation-create-time. Re-classification
+      at create-time would diverge on non-deterministic providers (OpenAI:
+      different output each call). The sidecar IS the audit anchor.
+    do_not_break:
+      - "DO NOT re-classify at /api/consultations POST (regression of the SOT)"
+      - "DO NOT widen the signed payload by removing fields (compatibility)"
+      - "DO NOT compare signatures with == or === (timing oracle, CWE-208)"
+      - "DO NOT log the signature (CWE-200 — even partial reveals weaken HMAC)"
+
+  layering:
+    routes_are_thin: |
+      The HTTP route handler does ONLY: auth check, rate-limit, parse
+      multipart, delegate to the service, map ServiceResult → NextResponse.
+      No business rules in the route — they live in validate-upload.ts so
+      scripts/verify.ts can exercise them without booting Next.
+    service_is_pure_logic: |
+      validateUpload(file): Promise<ServiceResult>
+      Returns a discriminated union {kind: 'accepted'|'rejected'}; throws
+      ApiError for any provider / guard failure.
+
+# =============================================================================
+# ENV CONFIGURATION — every knob, with safe defaults and failure modes
+# =============================================================================
+env_vars:
+
+  - name: "AI_PROVIDER"
+    type: "enum"
+    allowed: ["mock", "openai", "huggingface"]
+    default: "mock"
+    fail_safe: "unknown value → factory falls back to 'mock' (no external calls, deterministic)"
+
+  - name: "AI_VALIDATION_THRESHOLD"
+    type: "float"
+    range: "[0.0, 1.0]"
+    default: "0.7"
+    fail_safe: "non-finite / out-of-range → getThreshold() returns 0.7 silently. (Trade-off: silent fallback hides misconfig; reviewed and accepted because 0.7 is the documented default and the alternative — crash on boot — would be worse for dev ergonomics. See FUP-2.)"
+
+  - name: "AI_TIMEOUT_MS"
+    type: "int (milliseconds)"
+    default: "8000"
+    notes: "Passed to AbortController in openai/hf adapters. On expiry → ClassifierTimeoutError → 503."
+
+  - name: "OPENAI_API_KEY"
+    required_when: "AI_PROVIDER=openai"
+    fail_safe: "if missing when openai is selected, adapter throws ClassifierProviderError on first call → 503 (loud failure preferable to silent fallback to mock)"
+
+  - name: "OPENAI_MODEL"
+    default: "gpt-4o-mini"
+    notes: "Persisted into ai_validations.provider_version as `<model>@openai`"
+
+  - name: "HF_API_TOKEN"
+    required_when: "AI_PROVIDER=huggingface"
+
+  - name: "HF_MODEL"
+    default: "microsoft/dit-base-finetuned-rvlcdip"
+    notes: "Persisted into ai_validations.provider_version as `<model>@hf`"
+
+  - name: "UPLOAD_DIR"
+    default: "./uploads"
+    notes: "Two subdirs created on boot: staging/ (TTL-pruned) and attachments/ (permanent)"
+
+  - name: "UPLOAD_MAX_BYTES"
+    default: "10_485_760  # 10 MiB"
+    notes: "Enforced in validateUpload before bytes are read into the classifier"
+
+  - name: "UPLOAD_ORPHAN_TTL_MS"
+    default: "86_400_000  # 24 h"
+    notes: "Boot-time prune for orphan sidecars/blobs in staging/. Attachments/ is NEVER pruned."
+
+  - name: "JWT_SECRET"
+    required_in_prod: true
+    fail_safe: "In production (NODE_ENV=production), missing JWT_SECRET crashes the server at module load (BB-002, BB-012). Dev mode falls back to a known string."
+    used_for:
+      - "session JWT (auth.ts)"
+      - "HMAC of upload sidecar (uploads.ts:signMeta)"
+
+# =============================================================================
+# IMPLEMENTATION ORDER — the build sequence that gets all 7 scenarios green
+# =============================================================================
+implementation_order:
+
+  - step: 1
+    name: "Schema migration"
+    files: ["src/lib/db.ts"]
+    delta: |
+      CREATE TABLE IF NOT EXISTS ai_validations (
+        id                 TEXT PRIMARY KEY,
+        consultation_id    TEXT NOT NULL UNIQUE REFERENCES consultations(id) ON DELETE CASCADE,
+        score              REAL NOT NULL,
+        threshold_applied  REAL NOT NULL,
+        provider           TEXT NOT NULL,
+        provider_version   TEXT NOT NULL,
+        accepted           INTEGER NOT NULL,
+        raw_response_json  TEXT NOT NULL,
+        validated_at       TEXT NOT NULL DEFAULT (datetime('now'))  -- explicit insert overrides this
+      );
+    verifies: "scenario AV-4 (persistence), AV-5 (no row on tamper)"
+
+  - step: 2
+    name: "Hexagonal port"
+    files: ["src/lib/ai/classifier-port.ts"]
+    deliverables: ["DocumentClassifierProvider", "ClassifierInput", "ClassifierOutput", "ClassifierTimeoutError", "ClassifierProviderError"]
+    verifies: "AV-3 (typed-error contract)"
+
+  - step: 3
+    name: "Mock adapter — deterministic, filename-hint driven"
+    files: ["src/lib/ai/mock-adapter.ts"]
+    pure_functions: "no Date.now, no Math.random, no env reads"
+    verifies: "AV-1 (accept), AV-2 (reject with score), AV-6 (determinism)"
+
+  - step: 4
+    name: "Real adapters (skip on first pass; mock alone is enough for BDD green)"
+    files: ["src/lib/ai/openai-adapter.ts", "src/lib/ai/hf-adapter.ts"]
+    invariants:
+      - "Coerce upstream confidence with Number(x); throw ClassifierProviderError if !Number.isFinite (BB-015)"
+      - "Wrap fetch in AbortController with AI_TIMEOUT_MS"
+      - "On AbortError → throw ClassifierTimeoutError; on non-ok HTTP → throw ClassifierProviderError"
+    verifies: "AV-3 (extends to real providers)"
+
+  - step: 5
+    name: "Factory"
+    files: ["src/lib/ai/factory.ts"]
+    must_implement:
+      - "getClassifier(): cached, env-driven, default mock"
+      - "getThreshold(): finite & in [0,1], default 0.7"
+      - "resetClassifierForTests() for verify.ts"
+    verifies: "AV-1 .. AV-3 (env switch works)"
+
+  - step: 6
+    name: "Sidecar pipeline"
+    files: ["src/lib/uploads.ts"]
+    deliverables:
+      - "ALLOWED_MIMES, MAX_BYTES, ORPHAN_TTL_MS constants"
+      - "sniffMime(bytes) — magic-byte check (BB-010)"
+      - "signMeta({key, sha256, score, threshold, provider, providerVersion, validatedAt})"
+      - "stageUpload(bytes, name, mime, validation) — writes <key>-<file> + <key>.meta.json"
+      - "promoteStaged(key, consultationId) — verify HMAC + rehash + rename + delete sidecar"
+      - "discardAttachment(storagePath) — guarded rollback (BB-004)"
+      - "pruneStagingOrphans() — boot-time TTL sweep, staging only"
+    verifies: "AV-4 (one-shot), AV-5 (tamper), AV-7 (mime sniff)"
+
+  - step: 7
+    name: "Service core"
+    files: ["src/lib/services/validate-upload.ts"]
+    function_signature: "validateUpload(file: File): Promise<AcceptedResult | RejectedResult>"
+    guards_in_order:
+      - "ALLOWED_MIMES.has(file.type)             → 415 unsupported_media"
+      - "file.size > MAX_BYTES                    → 422 file_too_large"
+      - "sniffMime(bytes) === file.type           → 415 unsupported_media"
+      - "classify() throws Timeout/Provider       → 503 ai_unavailable"
+      - "score is non-finite or out of [0,1]      → 503 ai_unavailable (BB-015)"
+      - "score < threshold                        → return rejected (NOT stage)"
+      - "default                                  → stageUpload + return accepted"
+    capture_moment: "const validatedAt = new Date().toISOString() — IMMEDIATELY after classify() returns"
+    verifies: "all 7 scenarios"
+
+  - step: 8
+    name: "Route handler — thin"
+    files: ["src/app/api/uploads/validate/route.ts"]
+    responsibilities:
+      - "requireRole('SOLICITANTE')"
+      - "rateLimiter.take(`ai-validate:${user.id}`, LIMITS.aiValidate) (BB-009)"
+      - "Parse multipart 'file'"
+      - "Call validateUpload(file)"
+      - "Map result.kind → 200 / 422"
+      - "Catch & toResponse(e) for ApiError"
+    do_not:
+      - "DO NOT call classifier directly from the route"
+      - "DO NOT format the rejection message in the route — that's the service's responsibility"
+
+  - step: 9
+    name: "Promotion on consultation create"
+    files: ["src/app/api/consultations/route.ts", "src/lib/repository.ts:createConsultation"]
+    invariants:
+      - "promoteStaged returns null → throw ERR.validation({uploadKey: [...]})"
+      - "On any throw AFTER promoteStaged succeeded → discardAttachment(storagePath) (BB-004)"
+      - "INSERT INTO ai_validations names ALL 9 columns explicitly including validated_at (BB-016)"
+    verifies: "AV-4 (persistence + replay), AV-5 (tamper)"
+
+# =============================================================================
+# ANTI-PATTERNS — the regressions this contract is designed to prevent
+# =============================================================================
+anti_patterns:
+
+  re_classify_at_consultation_create:
+    smell: "calling classifier.classify() inside createConsultation 'to double-check'"
+    why_bad: "Breaks SOT (sidecar). Non-deterministic providers will drift, and the user-visible score no longer matches the persisted one (§2.4 spec violation)."
+    fix: "Trust the signed sidecar. promoteStaged IS the verification."
+
+  format_nan_in_rejection_message:
+    smell: "result.score.toFixed(2) without a Number.isFinite guard"
+    why_bad: "BB-015 — a malformed provider response produces 'confiança NaN abaixo do limiar 0.70' which violates 'exibindo o score retornado'."
+    fix: "if (!Number.isFinite(score) || score<0 || score>1) throw ERR.aiUnavailable()"
+
+  trust_file_type:
+    smell: "if (!ALLOWED_MIMES.has(file.type)) ... // and that's the only check"
+    why_bad: "BB-010 — file.type is browser-supplied; an attacker uploads HTML labelled application/pdf."
+    fix: "sniffMime(bytes) must agree with file.type after reading the bytes"
+
+  rely_on_sql_default_for_validated_at:
+    smell: "INSERT INTO ai_validations (id, consultation_id, score, ...) VALUES (?, ?, ?, ...) -- no validated_at"
+    why_bad: "BB-016 — default fires at INSERT time = consultation-create time, NOT AI-verdict time. Persisted timestamp is wrong by up to the staging TTL (24h)."
+    fix: "Capture validatedAt at the validate route, thread through sidecar (signed) → createConsultation → explicit INSERT column."
+
+  delete_sidecar_in_a_background_job:
+    smell: "moving the `fs.rm(stagingMeta(key))` out of promoteStaged into a setTimeout / cron"
+    why_bad: "Breaks AV-4 — the replay window opens. Two consultations could be created from one sidecar."
+    fix: "Sidecar deletion stays atomic with the rename."
+
+  log_or_echo_raw_provider_response:
+    smell: "returning meta.raw to the client, or console.log(verdict)"
+    why_bad: "raw can contain provider PII, model-leaked snippets, prompt-injection bait. The contract says server-side only."
+    fix: "raw lives in ai_validations.raw_response_json (server only). The client gets {accepted, score, threshold, provider, providerVersion}."
+
+  drop_a_field_from_signed_payload:
+    smell: "removing validatedAt or providerVersion from signMeta to 'simplify'"
+    why_bad: "Old sidecars verify against a different payload → silent acceptance of tampered records."
+    fix: "The signed payload is append-only. Add fields freely; never remove."
+
+  swallow_provider_error_as_low_score:
+    smell: "catch (e) { return { score: 0, ... } } in an adapter"
+    why_bad: "Turns a 503-class failure into a 422-class rejection. The user blames their file; the operator never sees the provider outage."
+    fix: "Throw ClassifierProviderError. The service maps it to 503 uniformly."
+
+# =============================================================================
+# FITNESS FUNCTIONS — greppable invariants, runnable via scripts/verify.ts
+# =============================================================================
+fitness_functions:
+
+  - id: FF-1
+    invariant: "validated_at is always explicitly persisted (never via SQL default)"
+    grep: "grep -nE 'INSERT INTO ai_validations' src/lib/repository.ts | grep -v 'validated_at'"
+    pass_when: "no match"
+    guards: "BB-016 regression"
+
+  - id: FF-2
+    invariant: "score is always Number.isFinite-gated before being formatted into a user message"
+    grep: "grep -nE 'score\\.toFixed' src/ -r | grep -v 'isFinite'"
+    pass_when: "no match outside guarded blocks"
+    guards: "BB-015 regression"
+
+  - id: FF-3
+    invariant: "file.type is never trusted alone — sniffMime always pairs with it"
+    grep: "grep -nE 'ALLOWED_MIMES\\.has\\(file\\.type\\)' src/ -r"
+    pass_when: "every hit is in a block that also calls sniffMime(bytes)"
+    guards: "BB-010 regression"
+
+  - id: FF-4
+    invariant: "the classifier is called from exactly one place"
+    grep: "grep -nE '\\.classify\\(' src/app/ src/lib/ -r"
+    pass_when: "exactly one match, in src/lib/services/validate-upload.ts"
+    guards: "AV-4 SOT (no re-classify at consultation create)"
+
+  - id: FF-5
+    invariant: "JWT_SECRET fallback fails closed in production"
+    grep: "grep -nE 'dev-secret-change-me' src/ -r"
+    pass_when: "every hit is gated by `process.env.NODE_ENV === 'production'` throw"
+    guards: "BB-002 + BB-012 regression"
+
+# =============================================================================
+# QUICKSTART for a fresh LLM
+# =============================================================================
+quickstart_60s:
+  - "Read docs/bdd/ai-validation.feature top to bottom."
+  - "Read this file's `scenarios` section — every Gherkin step has a code-path mapping."
+  - "Read src/lib/services/validate-upload.ts — that's the whole spec in TypeScript."
+  - "If you're adding a provider: copy mock-adapter.ts, implement classify(), register in factory.ts, add env to .env.example. The route does NOT change."
+  - "If you're modifying validation: read every `anti_patterns` entry. If your change matches one, stop."
+  - "Run scripts/verify.ts (or the manual repro in docs/guide_ai_validation.md) — all 7 scenarios must stay green."
+
+# =============================================================================
+# REFERENCES
+# =============================================================================
+references:
+  internal:
+    - "docs/bdd/ai-validation.feature                 (Gherkin contract)"
+    - "docs/guide_ai_validation.md                    (hands-on configuration)"
+    - "docs/adr/0003-ai-provider.md                   (architectural rationale)"
+    - "BUG_BOUNTY.yaml                                (BB-010, BB-012, BB-015, BB-016 — the regressions guarded against)"
+    - "MILESTONES.yaml M3                             (acceptance evidence)"
+  external:
+    - "OWASP Top 10 — A02 (Crypto), A04 (Insecure Design), A08 (Data Integrity)"
+    - "RFC 2104 — HMAC"
+    - "CWE-208 (timing oracle), CWE-345 (data authenticity), CWE-434 (file upload), CWE-798 (hard-coded secret)"

@@ -34,9 +34,21 @@ export class HuggingFaceClassifier implements DocumentClassifierProvider {
       });
       if (!res.ok) throw new ClassifierProviderError(this.name, new Error(`HTTP ${res.status}`));
       const raw = (await res.json()) as Array<{ label: string; score: number }>;
+      if (!Array.isArray(raw) || raw.length === 0) {
+        throw new ClassifierProviderError(this.name, new Error('empty response'));
+      }
       const top = raw[0];
       const clinical = raw.find((r) => CLINICAL_LABELS.has(r.label?.toLowerCase?.()));
-      const score = clinical ? clinical.score : Math.min(0.49, top?.score ?? 0);
+      // Defense-in-depth: provider could return non-numeric / NaN scores.
+      // Coerce and fail clean — the validate route's boundary check would
+      // catch this too (DESAFIO §2.4 demands a real score in the
+      // rejection message), but failing here gives a cleaner audit trail.
+      const candidate = clinical ? Number(clinical.score) : Number(top?.score);
+      if (!Number.isFinite(candidate)) {
+        throw new ClassifierProviderError(this.name, new Error('non-numeric score'));
+      }
+      const clamped = Math.min(1, Math.max(0, candidate));
+      const score = clinical ? clamped : Math.min(0.49, clamped);
       return {
         score: Number(score.toFixed(4)),
         provider: this.name,

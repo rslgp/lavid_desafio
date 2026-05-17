@@ -27,14 +27,24 @@ class EventBus {
 
   publish(userId: string, event: RealtimeEvent): void {
     const set = this.listeners.get(userId);
-    if (!set) return;
-    for (const fn of set) {
+    if (!set || set.size === 0) return;
+    // Snapshot before iterating. A listener that unsubscribes itself (e.g.,
+    // SSE client disconnects mid-publish) would otherwise mutate the Set
+    // we're walking, skipping subsequent listeners.
+    const snapshot = Array.from(set);
+    for (const fn of snapshot) {
       try {
         fn(event);
       } catch (e) {
         console.error('[event-bus] listener threw', e);
       }
     }
+  }
+
+  // Test helper: clear everything. Not exported in the public surface used by
+  // the app, but accessible via `bus['reset']()` in scripts/verify.ts.
+  reset(): void {
+    this.listeners.clear();
   }
 }
 

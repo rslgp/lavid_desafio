@@ -8,8 +8,24 @@ import { ERR } from './errors';
 import type { Role, SessionUser, Specialty } from '@/types/domain';
 
 const COOKIE_NAME = process.env.COOKIE_NAME || 'rentai_session';
+// JWT_SECRET must be provided in production; the dev fallback would let
+// anyone with the public source forge sessions and validation sidecars.
+// Fail closed at module load so a misconfigured deploy can't silently
+// run on the dev secret — but NOT during `next build`, which imports
+// every route module under NODE_ENV=production with no .env loaded
+// (Vercel-style; the secret arrives at runtime via the platform).
+// NEXT_PHASE='phase-production-build' is set by Next during build only.
+const RAW_SECRET = process.env.JWT_SECRET;
+const IS_BUILD_PHASE = process.env.NEXT_PHASE === 'phase-production-build';
+if (
+  !RAW_SECRET &&
+  process.env.NODE_ENV === 'production' &&
+  !IS_BUILD_PHASE
+) {
+  throw new Error('JWT_SECRET is required in production.');
+}
 const SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET || 'dev-secret-change-me-min-32-characters-long',
+  RAW_SECRET || 'dev-secret-change-me-min-32-characters-long',
 );
 const TTL = process.env.JWT_TTL || '8h';
 
@@ -66,10 +82,22 @@ export async function getSessionUser(): Promise<SessionUser | null> {
       email: row.email,
       role: row.role,
       fullName: row.full_name,
-      specialties: JSON.parse(row.specialties) as Specialty[],
+      specialties: parseSpecialties(row.specialties),
     };
   } catch {
     return null;
+  }
+}
+
+// Tolerant parser: if a row was hand-edited or upgraded from an older schema,
+// surface an empty array instead of crashing the whole request handler.
+function parseSpecialties(raw: string): Specialty[] {
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is Specialty => typeof x === 'string');
+  } catch {
+    return [];
   }
 }
 

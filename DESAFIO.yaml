@@ -1,0 +1,250 @@
+# =============================================================================
+# DESAFIO.yaml
+# -----------------------------------------------------------------------------
+# Transcrição estruturada (YAML) do Desafio Técnico P01 publicado em:
+#   Desafio_P01_Fullstack_ReNTAI.docx.pdf
+#
+# Fidelidade: texto preservado em pt-BR conforme o PDF. Hierarquia e numeração
+# espelham as seções 2.1..2.6, §3, §4 (Uso de IA), §Bônus, §Entrega antecipada,
+# §Disclaimer e §Entrega.
+#
+# Esta é a fonte canônica DO ENUNCIADO; a fonte canônica DA SOLUÇÃO é
+# IMPLEMENTATION_PLAN.yaml + rentai-p01/MILESTONES.yaml.
+# =============================================================================
+
+meta:
+  source_pdf: "Desafio_P01_Fullstack_ReNTAI.docx.pdf"
+  source_pdf_size_bytes: 112230
+  publisher:
+    institution: "Universidade Federal da Paraíba — UFPB"
+    lab:         "Laboratório de Aplicações de Vídeo Digital — LAVID"
+    program:     "Projeto ReNTAI / CLUSTER-19"
+    cluster_brand: "CLUSTER-19 · Ecossistema de Telessaúde · Programa SUS Digital"
+  title:    "DESAFIO TÉCNICO — P01 — DESENVOLVEDOR(A) FULLSTACK"
+  subtitle: "Módulo de Teleconsultoria com Validação Inteligente de Documentos"
+  language: "pt-BR"
+
+# -----------------------------------------------------------------------------
+# 1. Contexto
+# -----------------------------------------------------------------------------
+contexto:
+  plataforma:
+    nome: "V4H (Video for Health)"
+    descricao: "Infraestrutura tecnológica central do projeto ReNTAI."
+  modulo_essencial: >
+    Um de seus módulos essenciais permite que profissionais da Atenção Primária
+    à Saúde (APS) solicitem teleconsultorias a especialistas remotos —
+    cardiologistas, cirurgiões, odontólogos e especialistas em doenças raras —
+    gerenciando todo o ciclo da solicitação: envio, atendimento e registro
+    clínico.
+  instrucao_geral: >
+    Neste desafio, você deve construir esse módulo do zero. A stack, a
+    arquitetura e as ferramentas são escolha sua — e essas decisões fazem
+    parte do que será avaliado.
+
+# -----------------------------------------------------------------------------
+# 2. Funcionalidades obrigatórias
+# -----------------------------------------------------------------------------
+funcionalidades_obrigatorias:
+
+  "2.1_autenticacao_e_perfis":
+    title: "Autenticação e perfis"
+    items:
+      - "Cadastro de usuário com seleção de perfil: Solicitante (APS) ou Especialista."
+      - "Autenticação com sessão gerenciada por token."
+      - "Controle de acesso por perfil em todas as rotas relevantes."
+
+  "2.2_dashboard_principal":
+    title: "Dashboard principal"
+    items:
+      - "Lista de teleconsultorias com: ID, paciente (nome/iniciais), especialidade solicitada, data e status."
+      - "Busca por especialidade ou nome do paciente."
+      - "Filtros por status (Pendente, Em andamento, Concluída, Cancelada) e por intervalo de datas."
+      - "Botão \"Nova Teleconsultoria\" visível apenas para o perfil Solicitante."
+      - "Botão \"Ver detalhes\" em cada registro."
+
+  "2.3_formulario_de_nova_teleconsultoria":
+    title: "Formulário de nova teleconsultoria"
+    campos:
+      - "nome/iniciais do paciente"
+      - "data de nascimento"
+      - especialidade:
+          enum:
+            - "Cardiologia"
+            - "Cirurgia Robótica"
+            - "Odontologia"
+            - "Doenças Raras"
+            - "Oxigenoterapia"
+      - "hipótese diagnóstica"
+      - "história clínica resumida"
+    upload:
+      tipos_aceitos: ["PDF", "imagem"]
+      observacao: "Validação inteligente do documento no momento do upload (ver seção 2.4)."
+
+  "2.4_validacao_inteligente_de_documento":
+    title: "Validação inteligente de documento"
+    descricao: >
+      Ao receber o upload, o backend deve acionar um serviço de IA que
+      classifica se o arquivo é um documento clínico legítimo e retorna um
+      score de confiança.
+    requisitos:
+      interface_substituivel:
+        descricao: >
+          O serviço pode ser uma API externa real, um modelo próprio, ou um
+          serviço mockado — desde que a interface seja real, documentada e
+          substituível via configuração.
+      limiar_configuravel:
+        descricao: >
+          Se a confiança estiver abaixo de um limiar configurável (variável
+          de ambiente), o upload deve ser rejeitado com mensagem clara ao
+          usuário exibindo o score retornado.
+      persistencia_da_validacao:
+        descricao: >
+          O resultado da validação — score, provedor utilizado, limiar
+          aplicado e timestamp — deve ser persistido junto ao registro da
+          teleconsultoria.
+
+  "2.5_tela_de_detalhes":
+    title: "Tela de detalhes"
+    items:
+      - "Dados clínicos resumidos: especialidade, hipótese diagnóstica, história clínica."
+      - "Linha do tempo de status com histórico de atualizações."
+      - "Pareceres registrados pelo especialista."
+      - "Botão \"Registrar Parecer\" habilitado apenas para o Especialista responsável."
+      - "Exportação do resumo em PDF."
+
+  "2.6_notificacao_em_tempo_real":
+    title: "Notificação em tempo real"
+    items:
+      - "Ao registrar um parecer, o Solicitante deve ser notificado sem recarregar a página."
+      - "O status da teleconsultoria deve ser atualizado para Concluída automaticamente."
+
+# -----------------------------------------------------------------------------
+# 3. O que o README deve conter
+# -----------------------------------------------------------------------------
+readme_obrigatorio:
+  ordem_explicita: true
+  secoes:
+    - "Arquitetura da solução — decisões de design e por que foram tomadas."
+    - "Instruções de execução — como subir o ambiente do zero."
+    - "Como configurar ou substituir o serviço de validação de IA."
+    - "Como testar o fluxo completo de uma teleconsultoria."
+    - "Limitações conhecidas e o que seria diferente em uma versão de produção."
+    - "Seção \"Ferramentas de IA utilizadas\" (ver seção 4)."
+
+# -----------------------------------------------------------------------------
+# 4. Uso de IA — declaração obrigatória
+# -----------------------------------------------------------------------------
+uso_de_ia:
+  obrigatoria: true
+  consequencia_omissao: "Desclassifica a entrega, independentemente da qualidade técnica do restante do trabalho."
+  conteudo_minimo:
+    - "Quais ferramentas foram usadas (ex: GitHub Copilot, Cursor, ChatGPT, Claude, Gemini)."
+    - "Em quais partes do trabalho cada ferramenta atuou (geração de código, revisão, documentação, testes, análise, redação)."
+    - "Como a IA foi orientada — que tipo de instrução ou contexto foi fornecido."
+    - "Uma avaliação honesta: o que funcionou, o que precisou ser corrigido e o que foi descartado."
+
+# -----------------------------------------------------------------------------
+# 5. Bônus — abordagens estruturadas
+# -----------------------------------------------------------------------------
+bonus_abordagens_estruturadas:
+  natureza: "não obrigatórias, não excludentes entre si"
+  resumo: >
+    Soluções que adotarem abordagens que organizem e guiem o desenvolvimento —
+    seja para orientar a IA, padronizar decisões ou documentar arquitetura —
+    serão bonificadas. A abordagem específica é livre; o que conta é a
+    evidência de que houve intenção e estrutura antes da implementação.
+
+  exemplos_valorizados:
+    spec_driven:
+      descricao: >
+        Contratos de API (ex: OpenAPI/Swagger), esquemas de dados e critérios
+        de aceite por funcionalidade definidos antes do código, com
+        consistência rastreável entre spec e implementação.
+    tdd_bdd:
+      descricao: "Testes escritos antes da implementação, com cobertura dos fluxos críticos."
+    contract_first:
+      descricao: >
+        Interfaces entre frontend, backend e serviço de IA definidas
+        formalmente antes do desenvolvimento de cada camada.
+
+  artefatos_especialmente_valorizados:
+    adrs:
+      sigla: "Architecture Decision Records"
+      descricao: >
+        Documentos curtos registrando as principais escolhas técnicas, as
+        alternativas consideradas e os trade-offs que levaram à decisão
+        (ex: por que essa abordagem de autenticação, esse modelo de dados,
+        essa estratégia de integração com o serviço de IA).
+    diagrama_c4:
+      niveis_minimos: ["Contexto", "Containers"]
+      descricao: "Mostrar os atores, sistemas e componentes principais da solução."
+    tradeoffs_documentados:
+      descricao: "Não apenas o que foi feito, mas o que foi descartado e por quê."
+
+  criterio_de_clareza: >
+    O avaliador deve conseguir entender as decisões de arquitetura sem
+    precisar inferir pelo código.
+
+# -----------------------------------------------------------------------------
+# 6. Entrega antecipada
+# -----------------------------------------------------------------------------
+entrega_antecipada:
+  bonificacao:
+    elegibilidade:
+      - "Entrega realizada antes do prazo final."
+      - "README completo."
+      - "Repositório funcional."
+    proporcionalidade: "Proporcional à antecedência e à qualidade da entrega."
+  filosofia: >
+    Não se trata de premiar pressa, mas de reconhecer candidatos que entregam
+    trabalho completo com margem.
+  exclusao: "Entregas antecipadas incompletas não recebem bonificação."
+
+# -----------------------------------------------------------------------------
+# 7. Disclaimer
+# -----------------------------------------------------------------------------
+disclaimer: >
+  Sabemos que este desafio envolve várias camadas. Vá até onde conseguir,
+  priorizando qualidade e clareza de decisões sobre quantidade de
+  funcionalidades. Mais do que a entrega final, avaliaremos sua capacidade
+  de projetar uma solução coerente, tomar decisões fundamentadas e
+  comunicá-las.
+
+# -----------------------------------------------------------------------------
+# 8. Entrega
+# -----------------------------------------------------------------------------
+entrega:
+  hospedagem_aceita: ["GitHub público", "GitLab público"]
+  destinatario_email: "selecao.rentai@lavid.ufpb.br"
+  assunto_email: "Desafio ReNTAI 2026 — P01 — [Seu Nome]"
+  exigencia_final: >
+    Certifique-se de que o README está claro, completo e reflete fielmente
+    o que foi implementado.
+
+# -----------------------------------------------------------------------------
+# Apêndice — Avaliação inferida (não-prescritiva)
+# -----------------------------------------------------------------------------
+# Esta seção NÃO consta no PDF; é uma sumarização dos critérios implícitos
+# para uso por uma equipe avaliando a entrega contra o enunciado.
+# -----------------------------------------------------------------------------
+criterios_inferidos:
+  bloqueantes:
+    - "Cobertura literal das funcionalidades 2.1..2.6"
+    - "README com as 6 seções de §3, na ordem"
+    - "Seção \"Ferramentas de IA utilizadas\" presente (§4)"
+    - "Serviço de validação de IA com interface real, documentada e substituível por configuração (§2.4)"
+    - "Threshold do score como variável de ambiente (§2.4)"
+    - "Persistência de {score, provedor, limiar, timestamp} junto à teleconsultoria (§2.4)"
+    - "Notificação em tempo real sem reload (§2.6)"
+    - "Status auto-Concluída ao registrar parecer (§2.6)"
+    - "Controle de acesso por perfil (§2.1)"
+    - "Repositório público + e-mail no formato exigido (§8)"
+  diferenciais:
+    - "Spec-driven (OpenAPI antes do código)"
+    - "TDD/BDD nos fluxos críticos"
+    - "Contract-first (interfaces formais entre camadas)"
+    - "ADRs no formato Nygard"
+    - "Diagrama C4 (Contexto + Containers no mínimo)"
+    - "Trade-offs explícitos no README"
+    - "Entrega antecipada com qualidade"

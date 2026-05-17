@@ -1,0 +1,689 @@
+# =============================================================================
+# OpenAPI 3.0.3 — contrato da API do módulo de Teleconsultoria ReNTAI P01
+# -----------------------------------------------------------------------------
+# Spec-driven: este arquivo é a fonte canônica das rotas. Mudanças aqui
+# precedem mudanças no código (ADR-0001 §spec-first).
+#
+# Renderização:
+#   - https://editor.swagger.io  (cole o conteúdo)
+#   - redocly, prism, openapi-typescript para mock/lint/codegen
+# =============================================================================
+openapi: 3.0.3
+info:
+  title: ReNTAI · Teleconsultoria API
+  version: 0.1.0
+  description: >
+    Módulo de teleconsultoria com validação inteligente de documentos.
+    Single Next.js process (App Router) servindo UI + REST + SSE.
+  contact:
+    name: LAVID / UFPB
+    email: selecao.rentai@lavid.ufpb.br
+
+servers:
+  - url: http://localhost:3000
+    description: Dev local
+  - url: https://rentai.example.lavid.ufpb.br
+    description: Placeholder (produção)
+
+tags:
+  - name: auth
+    description: Cadastro, login, sessão
+  - name: consultations
+    description: CRUD + filtros + ciclo de vida
+  - name: pareceres
+    description: Registro do parecer pelo Especialista
+  - name: uploads
+    description: Validação inteligente de documento
+  - name: realtime
+    description: Notificações Server-Sent Events
+  - name: ops
+    description: Saúde e observabilidade
+
+# -----------------------------------------------------------------------------
+# Segurança: cookie HttpOnly carregando o JWT (ADR-0002).
+# -----------------------------------------------------------------------------
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: rentai_session
+      description: |
+        JWT (HS256) em cookie HttpOnly + SameSite=Lax + Secure (em prod).
+        Emitido pelos endpoints /auth/login e /auth/register; revogado
+        em /auth/logout.
+
+  schemas:
+    Role:
+      type: string
+      enum: [SOLICITANTE, ESPECIALISTA]
+    Specialty:
+      type: string
+      enum: [CARDIOLOGIA, CIRURGIA_ROBOTICA, ODONTOLOGIA, DOENCAS_RARAS, OXIGENOTERAPIA]
+    Status:
+      type: string
+      enum: [PENDENTE, EM_ANDAMENTO, CONCLUIDA, CANCELADA]
+
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: Código estável para discriminação programática.
+          example: ai_rejected
+        message:
+          type: string
+          description: Frase humana em pt-BR para exibir ao usuário.
+        details:
+          type: object
+          description: Detalhes opcionais (campos inválidos, valores envolvidos).
+          additionalProperties: true
+
+    SessionUser:
+      type: object
+      required: [id, email, role, fullName, specialties]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        role: { $ref: '#/components/schemas/Role' }
+        fullName: { type: string }
+        specialties:
+          type: array
+          items: { $ref: '#/components/schemas/Specialty' }
+
+    RegisterRequest:
+      type: object
+      required: [email, password, fullName, role]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8 }
+        fullName: { type: string, minLength: 3 }
+        role: { $ref: '#/components/schemas/Role' }
+        specialties:
+          type: array
+          items: { $ref: '#/components/schemas/Specialty' }
+          description: Obrigatório se role=ESPECIALISTA (≥1).
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+
+    ValidationResponse:
+      oneOf:
+        - $ref: '#/components/schemas/ValidationAccepted'
+        - $ref: '#/components/schemas/ValidationRejected'
+    ValidationAccepted:
+      type: object
+      required: [accepted, score, threshold, provider, providerVersion, uploadKey, filename, mime, sizeBytes, sha256]
+      properties:
+        accepted: { type: boolean, enum: [true] }
+        score: { type: number, format: float, minimum: 0, maximum: 1 }
+        threshold: { type: number, format: float }
+        provider: { type: string, example: mock }
+        providerVersion: { type: string, example: mock@1.0.0 }
+        uploadKey: { type: string, description: Chave para incluir em POST /consultations }
+        filename: { type: string }
+        mime: { type: string, enum: [application/pdf, image/png, image/jpeg] }
+        sizeBytes: { type: integer }
+        sha256: { type: string }
+    ValidationRejected:
+      type: object
+      required: [accepted, score, threshold, provider, message]
+      properties:
+        accepted: { type: boolean, enum: [false] }
+        score: { type: number }
+        threshold: { type: number }
+        provider: { type: string }
+        providerVersion: { type: string }
+        message: { type: string }
+
+    NewConsultationRequest:
+      type: object
+      required: [patientLabel, patientBirthdate, specialty, hypothesis, clinicalHistory, uploadKey]
+      properties:
+        patientLabel: { type: string, maxLength: 120 }
+        patientBirthdate: { type: string, format: date }
+        specialty: { $ref: '#/components/schemas/Specialty' }
+        hypothesis: { type: string, minLength: 3, maxLength: 2000 }
+        clinicalHistory: { type: string, minLength: 3, maxLength: 8000 }
+        uploadKey:
+          type: string
+          description: Chave retornada por POST /uploads/validate (sidecar HMAC-assinado, one-shot).
+
+    AiValidationRecord:
+      type: object
+      properties:
+        score: { type: number }
+        thresholdApplied: { type: number }
+        provider: { type: string }
+        providerVersion: { type: string }
+        accepted: { type: boolean }
+        validatedAt: { type: string, format: date-time }
+
+    AttachmentRecord:
+      type: object
+      properties:
+        filename: { type: string }
+        mime: { type: string }
+        sizeBytes: { type: integer }
+        sha256: { type: string }
+
+    StatusEvent:
+      type: object
+      properties:
+        id: { type: string }
+        fromStatus:
+          oneOf:
+            - $ref: '#/components/schemas/Status'
+            - type: 'null'
+        toStatus: { $ref: '#/components/schemas/Status' }
+        actorName: { type: string }
+        at: { type: string, format: date-time }
+        reason:
+          type: string
+          nullable: true
+
+    Parecer:
+      type: object
+      properties:
+        id: { type: string }
+        authorId: { type: string }
+        authorName: { type: string }
+        content: { type: string }
+        createdAt: { type: string, format: date-time }
+
+    ConsultationListItem:
+      type: object
+      properties:
+        id: { type: string }
+        patientLabel: { type: string }
+        specialty: { $ref: '#/components/schemas/Specialty' }
+        status: { $ref: '#/components/schemas/Status' }
+        createdAt: { type: string, format: date-time }
+        requesterName: { type: string }
+        assigneeName:
+          type: string
+          nullable: true
+
+    ConsultationListPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ConsultationListItem' }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    ConsultationDetail:
+      type: object
+      properties:
+        id: { type: string }
+        patientLabel: { type: string }
+        patientBirthdate: { type: string, format: date }
+        specialty: { $ref: '#/components/schemas/Specialty' }
+        hypothesis: { type: string }
+        clinicalHistory: { type: string }
+        status: { $ref: '#/components/schemas/Status' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        requester:
+          type: object
+          properties:
+            id: { type: string }
+            fullName: { type: string }
+        assignee:
+          type: object
+          nullable: true
+          properties:
+            id: { type: string }
+            fullName: { type: string }
+        attachment:
+          oneOf:
+            - $ref: '#/components/schemas/AttachmentRecord'
+            - type: 'null'
+        aiValidation:
+          oneOf:
+            - $ref: '#/components/schemas/AiValidationRecord'
+            - type: 'null'
+        statusEvents:
+          type: array
+          items: { $ref: '#/components/schemas/StatusEvent' }
+        pareceres:
+          type: array
+          items: { $ref: '#/components/schemas/Parecer' }
+
+  responses:
+    Unauthorized:
+      description: Sessão ausente ou expirada.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: unauthenticated, message: Sessão não encontrada ou expirada. }
+    Forbidden:
+      description: Perfil não autoriza esta ação.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Conflito de estado (e.g., transição inválida da máquina de estados).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Validation:
+      description: Payload inválido.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: validation_failed, message: Dados inválidos. }
+    AiUnavailable:
+      description: Provedor de IA indisponível ou em timeout.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: Limite por IP excedido (CWE-307 / CWE-770).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+# -----------------------------------------------------------------------------
+# Paths
+# -----------------------------------------------------------------------------
+paths:
+
+  /api/auth/register:
+    post:
+      tags: [auth]
+      summary: Cadastro com seleção de perfil (DESAFIO §2.1)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Cadastro efetuado; cookie de sessão emitido.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { id: { type: string, format: uuid } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '409':
+          description: E-mail já cadastrado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Autenticação por e-mail/senha; emite cookie HttpOnly.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: OK; cookie de sessão emitido.
+          content:
+            application/json:
+              schema: { type: object, properties: { id: { type: string } } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401':
+          description: Credenciais inválidas.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      summary: Encerra a sessão (limpa o cookie).
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean } } }
+
+  /api/auth/me:
+    get:
+      tags: [auth]
+      summary: Retorna o usuário da sessão atual (ou null).
+      responses:
+        '200':
+          description: OK (user é null se não há sessão)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    oneOf:
+                      - $ref: '#/components/schemas/SessionUser'
+                      - type: 'null'
+
+  /api/uploads/validate:
+    post:
+      tags: [uploads]
+      summary: Validação inteligente do documento (DESAFIO §2.4)
+      description: |
+        Recebe o anexo via multipart, chama o `DocumentClassifierProvider`
+        (mock/openai/huggingface, via AI_PROVIDER), e:
+          - **Aceita** se score ≥ AI_VALIDATION_THRESHOLD → retorna `uploadKey`
+            (sidecar HMAC-assinado, descartável após `POST /consultations`).
+          - **Rejeita** com HTTP 422 incluindo `score` e `threshold` na resposta;
+            UI exibe a pontuação ao usuário.
+        O resultado completo é persistido em `ai_validations` no momento da
+        criação da consulta (ADR-0003 §SOT).
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PDF, PNG ou JPEG. Máximo 10 MB.
+      responses:
+        '200':
+          description: Documento aceito.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationAccepted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '415':
+          description: MIME não suportado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Documento rejeitado pela IA (ou tamanho excedido).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationRejected' }
+        '503': { $ref: '#/components/responses/AiUnavailable' }
+
+  /api/consultations:
+    get:
+      tags: [consultations]
+      summary: Lista paginada com filtros e busca (DESAFIO §2.2)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - in: query
+          name: status
+          schema: { $ref: '#/components/schemas/Status' }
+        - in: query
+          name: q
+          schema: { type: string }
+          description: Busca em patient_label OU specialty (case-insensitive).
+        - in: query
+          name: from
+          schema: { type: string, format: date }
+        - in: query
+          name: to
+          schema: { type: string, format: date }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Página de teleconsultorias.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationListPage' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+    post:
+      tags: [consultations]
+      summary: Criação de teleconsultoria (DESAFIO §2.3)
+      description: |
+        Requer uma `uploadKey` previamente aceita por POST /uploads/validate.
+        A criação persiste em uma transação SQL única: consultation + attachment
+        + ai_validation + status_event(NULL→PENDENTE).
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewConsultationRequest' }
+      responses:
+        '201':
+          description: Criada.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { id: { type: string, format: uuid } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422':
+          description: uploadKey expirado / adulterado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/consultations/{id}:
+    get:
+      tags: [consultations]
+      summary: Detalhe da teleconsultoria (DESAFIO §2.5)
+      description: GET é estritamente idempotente (sem side-effects).
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Não encontrada (ou sem visibilidade pelo viewer).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/consultations/{id}/assign:
+    post:
+      tags: [consultations]
+      summary: ESPECIALISTA assume a consulta (PENDENTE → EM_ANDAMENTO)
+      description: |
+        Atribuição explícita, TOCTOU-safe via
+        transitionStatus(expectedFromStatus='PENDENTE', expectedAssigneeId='none').
+        Idempotente para o mesmo usuário.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  alreadyAssigned: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Consulta não encontrada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/consultations/{id}/status:
+    patch:
+      tags: [consultations]
+      summary: Cancelamento — único PATCH de status exposto
+      description: |
+        Solicitante cancela suas próprias (em PENDENTE/EM_ANDAMENTO).
+        Especialista cancela apenas as suas atribuídas. Re-checado dentro da
+        transação atômica.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [CANCELADA]
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean } } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Consulta não encontrada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/consultations/{id}/pareceres:
+    post:
+      tags: [pareceres]
+      summary: Registro do parecer (DESAFIO §2.5/§2.6)
+      description: |
+        Atômico: insere parecer + UPDATE status='CONCLUIDA' + INSERT
+        status_event(EM_ANDAMENTO→CONCLUIDA) dentro de uma única
+        transação SQL. Apenas o ESPECIALISTA assignee tem acesso.
+        Publica evento `parecer.created` no event-bus → SSE notifica o
+        solicitante.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content:
+                  type: string
+                  minLength: 10
+                  maxLength: 8000
+      responses:
+        '201':
+          description: Parecer criado; status da consulta passou a CONCLUIDA.
+          content:
+            application/json:
+              schema: { type: object, properties: { id: { type: string } } }
+        '400': { $ref: '#/components/responses/Validation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: not_assignee — apenas o especialista responsável pode registrar.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Status diferente de EM_ANDAMENTO no momento do registro.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/consultations/{id}/pdf:
+    get:
+      tags: [consultations]
+      summary: Exportação do resumo em PDF (DESAFIO §2.5)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: PDF binário.
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Consulta não encontrada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/events:
+    get:
+      tags: [realtime]
+      summary: Server-Sent Events para o usuário da sessão (DESAFIO §2.6)
+      description: |
+        text/event-stream com eventos `parecer.created` e
+        `consultation.updated`. Heartbeat `ping` a cada 15s para manter
+        conexões através de proxies. EventSource reconecta automaticamente.
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200':
+          description: Stream SSE.
+          content:
+            text/event-stream:
+              schema: { type: string, example: "event: parecer.created\ndata: {\"type\":\"parecer.created\",\"consultationId\":\"abc\",\"at\":\"2026-05-17T12:00:00Z\"}\n\n" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/health:
+    get:
+      tags: [ops]
+      summary: Health check (db + ai)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  deps:
+                    type: object
+                    additionalProperties: { type: string }
