@@ -1,0 +1,234 @@
+# ═════════════════════════════════════════════════════════════════════════
+# Principal Engineer Backlog Survey — 2026-05-07
+#
+# User asked: "as principal complete all pending brainstorms".
+# Principal answer (per playbook conviction_budget):
+#
+#   105 pending tickets across 7 backlogs is a 50+ pass plan, not a 1-pass
+#   plan. Per v1_0_solone_principal_coding_playbook conviction_budget rule
+#   ("Cap moves at 1-2 per pass even if multiple signals present"), the
+#   honest move is to GROUP the pending by ship-class, identify what's
+#   actually shippable now, surface the genuine blockers, and recommend a
+#   sequence. This file IS that survey.
+#
+# Generated: 2026-05-07 (log id 315 audit pass).
+# Refresh: regenerate when a brainstorm closes a major chunk OR when a
+#          previously-blocked class becomes shippable (asset author lands,
+#          balance window closes, telemetry ships).
+# ═════════════════════════════════════════════════════════════════════════
+
+meta:
+  total_pending:        105
+  total_shipped:         90
+  total_live_tickets:   195
+  backlogs_surveyed:      7
+  generated_by:         "log id 315 (claude-opus-4-7)"
+  playbook:             LLM_BRAIN/v1_0_solone_principal_coding_playbook.yaml
+  conviction_budget_per_pass: "1-2 high-conviction moves; 50+ passes to drain 105"
+
+# ═════════════════════════════════════════════════════════════════════════
+# 1. PER-BACKLOG SUMMARY
+# ═════════════════════════════════════════════════════════════════════════
+
+backlogs:
+
+  coloring_brainstorm:
+    shipped:  21
+    pending:   1
+    state: effectively_complete
+    note: |
+      CBRAND-006 focus_ring genuinely deferred — touch-only game has no
+      keyboard/gamepad input path; WCAG 2.4.7 waiver documented. Re-open
+      when desktop/controller build lands (no current ticket).
+
+  enemy_brainstorm:
+    shipped:  1
+    pending:  6
+    state: time_gated
+    note: |
+      BRUTE (id 13) shipped 2026-05-02. Per brainstorm sequencing:
+      "1 pattern per balance pass, observe 14d / 1000 fresh deaths, then
+      ship next." 14d window closes ~2026-05-16. No ship until then.
+      All 6 remaining (PULSE/PACK/SENT/SPLIT/TETH/PHAS) gated.
+
+  game_over_easy_rework_brainstorm:
+    shipped: 11
+    pending: 20
+    state: mixed
+    note: |
+      Mostly UI polish. Many tickets touch hud.gui / game_over.gui scaffolds
+      that need the same edit treatment (multi-pass scope per pm_agile).
+      Sample for code-tractable items in Section 3.
+
+  leaderboard_motivation_brainstorm:
+    shipped: 11
+    pending: 17
+    state: needs_server_api
+    note: |
+      Many remaining tickets need /leaderboard/me API (returns rank when
+      player is below the fetched 100-row window). Server work owed; flag
+      blocks ~6 of the 17. Rest are minor UI polish.
+
+  powerup_brainstorm:
+    shipped: 8
+    pending: 7
+    state: asset_blocked
+    note: |
+      Tier-S+ catalogue mostly shipped. Remaining 7 lean on audio/sprite
+      assets or are A-tier polish. None code-tractable without external
+      authoring.
+
+  powerup_discoverability_brainstorm:
+    shipped: 17
+    pending: 9
+    state: code_tractable_done
+    note: |
+      Sprint 4 already drained the code-tractable tickets (PWUP-003b/014/015b1).
+      Remaining 9 are: 5 asset-blocked (audio + sprites), 1 multi-pass scope
+      (PWUP-013 pause grid + 38 lang strings), 1 future-proofing (PWUP-016),
+      1 native API (PWUP-019), 1 rejected (PWUP-020).
+
+  ui_ux_brainstorm:
+    shipped: 20
+    pending: 22
+    state: mixed_long_tail
+    note: |
+      Largest single backlog. Mix of low-risk polish + multi-pass features.
+      Sample for code-tractable items in Section 3.
+
+  balance_telemetry_roadmap:
+    shipped:  1
+    pending: 21
+    state: high_leverage_unblocked
+    note: |
+      ENEMY-TEL-002 (heat_at_death) is the next-recommended primary; medium
+      risk per its own spec but unblocks 4 balance tunables. Best single
+      shippable item from the entire backlog if a dedicated pass is given.
+
+# ═════════════════════════════════════════════════════════════════════════
+# 2. PENDING TICKETS GROUPED BY SHIP-CLASS
+# ═════════════════════════════════════════════════════════════════════════
+
+ship_class:
+
+  genuinely_blocked_external:
+    count: ~25
+    blockers:
+      audio_assets:
+        count: 4
+        items: [PWUP-002c, PWUP-006, PWUP-015b2, "+1 powerup_brainstorm audio"]
+        unblock: "1 author session generating ~20 chime SFX (sfxr/bfxr feasible per UXBR-031 split-per-powerup)"
+      sprite_assets:
+        count: 6
+        items: [PWUP-009, PWUP-010, "+4 game_over visual polish"]
+        unblock: "Designer call OR magick CLI placeholder kit (memory feedback_magick_sprites.md authorizes)"
+      server_api:
+        count: 6
+        items: ["LBMOTIV-007b (/leaderboard/me)", "LBMOTIV-009 server reset window", "+4 leaderboard server work"]
+        unblock: "server.js endpoint additions; no code blocker on client"
+      native_extension:
+        count: 1
+        items: [PWUP-019]
+        unblock: "Defold native haptic extension build"
+      input_modality:
+        count: 1
+        items: [CBRAND-006]
+        unblock: "Keyboard/gamepad input path lands"
+
+  rejected_or_future_proof:
+    count: ~5
+    items:
+      - PWUP-020: "Conflicts with anti_patterns.tutorial_hell"
+      - PWUP-016: "Future-proofing; arena fits one screen"
+      - "+3 deferred-pending-data items"
+    unblock: "Don't reopen unless data forces it"
+
+  time_gated_balance_window:
+    count: 6
+    items: [enemy_brainstorm (PULSE/PACK/SENT/SPLIT/TETH/PHAS)]
+    unblock: "BRUTE 14d window closes ~2026-05-16; ship next pattern then"
+
+  multi_pass_scope:
+    count: ~8
+    items:
+      - PWUP-013: "Pause-menu legend grid + 38 lang strings + hud.gui scaffold"
+      - "+7 game_over_easy_rework hud.gui rework chunks"
+    unblock: "Each splits into 2-3 independent passes; not a 1-session ship"
+
+  shippable_now_high_leverage:
+    count: ~3
+    items:
+      - ENEMY-TEL-002: "heat_at_death telemetry — unblocks 4 balance tunables; medium risk per spec"
+      - POWERUP-TEL-001: "powerup_expired_unused — already shipped via PWUP-005 pattern; just needs aggregation surfacing on server"
+      - "Pre-commit grep helper for require_path_form_drift (3rd recurrence in id 295/311/314)"
+    rec_sequence: "ENEMY-TEL-002 next pass (dedicated, medium risk); POWERUP-TEL-001 + grep helper bundleable"
+
+  shippable_now_low_leverage_polish:
+    count: ~8
+    items:
+      - "Audit followups paid down in id 315 (this pass): leaderboard.lua:76 shadowing"
+      - "Trivial UXBR polish items (5+ deferred at A/B tier; bundle 2-3 per pass)"
+      - "+5 lang-key parity backfills + minor color drift items"
+    rec_sequence: "Bundle 2-3 per pass when no high-leverage move is available"
+
+# ═════════════════════════════════════════════════════════════════════════
+# 3. RECOMMENDED NEXT-3 PASSES (per playbook 1-2 moves/pass)
+# ═════════════════════════════════════════════════════════════════════════
+
+next_passes:
+
+  pass_n_plus_1:
+    move:    "Ship ENEMY-TEL-002 (heat_at_death telemetry)"
+    risk:    medium  # per its own spec
+    leverage: high   # unblocks 4 balance tunables (HEAT_GAIN_RATE, HEAT_LOSS_RATE, SPD_FLOOR/CEILING, BOOST_ACCEL)
+    rationale: |
+      Highest-leverage code-tractable item across all 7 backlogs. Spec at
+      balance_telemetry_roadmap.yaml ENEMY-TEL-002. Implementation: spawner
+      broadcast_enemy({event='sample_heat', reply_to=...}) + average +
+      include in player_death event payload. Server: ALTER TABLE events
+      ADD COLUMN heat_at_death REAL.
+    estimated_loc: "~80-120 across enemy.script + spawner.script + telemetry.lua + server.js"
+    bundleable_with:
+      - "POWERUP-TEL-001 expired aggregation surfacing (server-only)"
+
+  pass_n_plus_2:
+    move:    "Pre-commit grep helper for require_path_form_drift"
+    risk:    low
+    leverage: high  # prevents future P0 boot crashes (3 recurrences: id 278, 289, 295)
+    rationale: |
+      Recurring-followup debt; flagged in id 295/311/314 + this pass.
+      Single bash script in scripts/ that fails if any new require()
+      string conflicts with the existing-callers majority form per
+      module. Pair with .git/hooks/pre-commit symlink.
+    estimated_loc: "~40 LOC bash script + 5 LOC pre-commit hook + README note"
+
+  pass_n_plus_3:
+    move:    "Ship POWERUP-TEL-001 server-side aggregation"
+    risk:    low
+    leverage: medium  # closes pickup_rate denominator gap
+    rationale: |
+      Client-side already emits powerup_expired (PWUP-005, log id 289).
+      Server needs to compute pickup_rate = pickups / (pickups + expirations)
+      and surface in /balance/powerups vote_distribution. No client work.
+    estimated_loc: "~30 LOC in server.js computePowerupsBalance"
+
+# ═════════════════════════════════════════════════════════════════════════
+# 4. WHY "COMPLETE ALL" CAN'T HAPPEN IN ONE PASS
+# ═════════════════════════════════════════════════════════════════════════
+
+cant_ship_all_because:
+  conviction_budget_violation: "Playbook says 1-2 moves/pass even with multiple signals; 105 = 50+ passes."
+  asset_authoring_required:    "~25 tickets blocked on audio/sprite/native-API artifacts only the user (or a designer) can produce."
+  time_gated_observation:      "BRUTE + recent balance moves need 14d data windows BEFORE the next move ships, per falsifiable_prediction discipline."
+  multi_pass_features:         "PWUP-013 + game_over rework chunks aren't 1-session features by design."
+  rework_risk:                 "Shipping 105 in one pass without the 14d windows = same kind of mistake that produced id 282/297 over-corrections."
+
+# ═════════════════════════════════════════════════════════════════════════
+# 5. WHAT THIS PASS (id 315) ACTUALLY SHIPPED
+# ═════════════════════════════════════════════════════════════════════════
+
+shipped_this_pass:
+  - "leaderboard.lua:76 shadowing rename (audit-followup debt; owed since id 312)"
+  - "this survey artifact (LLM_BRAIN/principal_backlog_survey.yaml)"
+
+bump: "1.9.151 -> 1.9.152 (patch). Single-purpose: principal-grade backlog survey + 1 audit-followup paid down."

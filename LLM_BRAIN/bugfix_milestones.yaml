@@ -1,0 +1,1440 @@
+bugfix_milestones:
+  meta:
+    version: "1.0"
+    date: "2026-04-24"
+    purpose: >
+      Prioritized backlog of bugs and latent bug-classes identified in the
+      codebase. Designed for execution in priority order; each milestone is
+      independently shippable. The headliner is the "player hit but not
+      killed → enemy stuck zombie" family (one variant fixed at log id 175,
+      others to audit). Use this file the same way refactor_milestones.yaml
+      is used: pick the highest-severity open milestone, fix it, log under
+      log_refactor_llm_claude.yaml with a reference to the BUG-XXX id, and
+      mark status: done in this file.
+
+    legend:
+      severity:
+        critical: "User-visible, reproducible, breaks the run (game freezes / softlocks)"
+        high:     "User-visible, reproducible, degrades the run but recoverable"
+        medium:   "User-visible occasionally OR latent (ships next time someone touches the area)"
+        low:      "Cosmetic / defensive"
+      effort:
+        S: "1-3h (single file, one site)"
+        M: "3-8h (multiple files, audit + fix)"
+        L: "1-2d (cross-cutting refactor)"
+      status:
+        open:     "Not yet fixed"
+        done:     "Fixed; log id recorded under evidence"
+        wontfix:  "Investigated and rejected (see notes)"
+      tags:
+        absorb:           "Hit-absorb state interaction (ghost / berserker / wild_west)"
+        race:             "Same-frame ordering / message timing"
+        state_consistency: "Two scripts hold the same flag; they diverge"
+        collision:        "collision_response / kill_pending lifecycle"
+        spawner_lifecycle: "self.active flag, freeze broadcast, restart"
+        defensive:        "No reproducer yet but the code shape invites the bug"
+
+    workflow:
+      step_1: "Pick highest open milestone (severity > effort tiebreaker)"
+      step_2: "Read referenced files; reproduce locally if symptom is described"
+      step_3: "Implement fix; mirror to balance.yaml only if a tunable changes"
+      step_4: "Run script: bash scripts/bump_version.sh patch (handles version + cover + memory)"
+      step_5: "Append log entry to log_refactor_llm_claude.yaml with reverts: <BUG-id>"
+      step_6: "Mark status: done in this file with evidence: log id <N>"
+
+  # ═════════════════════════════════════════════════════════════════
+  # FAMILY 1: PLAYER HIT BUT NOT KILLED → ENEMY STUCK ZOMBIE
+  # ═════════════════════════════════════════════════════════════════
+  # Root pattern: enemy commit_player_kill flips self.alive=false and posts
+  # player_killed_by + player_hit. If the player ABSORBS the hit but the
+  # spawner doesn't have an absorb branch for that state, the spawner runs
+  # the death path (active=false, freeze-all) while the killer enemy sits
+  # in stuck-zombie state (alive=false, no death anim, no GO delete).
+  player_hit_absorb_family:
+
+    - id: BUG-001
+      title: "wild_west absorb missing from spawner.on_player_killed_by"
+      severity: critical
+      effort: S
+      status: done
+      symptom: |
+        During wild_west aim a slowed (non-cone) enemy touches player.
+        player_movement absorbs the hit (state.ww_active branch), but spawner
+        falls through to active=false + freeze-all. Result: spawning halts,
+        every enemy frozen, player still alive, killer enemy sits stuck.
+      root_cause: "spawner only checked ghost_active and berserker_active"
+      fix: "Combined branch: if self.ghost_active or self.ww_active then revive(killer); return end"
+      evidence: "log id 175, version 1.8.4"
+      tags: [absorb, state_consistency, spawner_lifecycle]
+
+    - id: BUG-002
+      title: "Audit + lock-in: every absorb state must be mirrored in spawner"
+      severity: high
+      effort: M
+      status: done
+      evidence: "log id 182, version 1.8.12 — extracted main/scene/util/absorb_states.lua with REVIVE_STATES + LETHAL_TO_ENEMY_STATES; both player_movement and spawner read from it"
+      symptom: |
+        Latent regression source. Future "invulnerability" powerups added
+        to player_movement without a paired branch in spawner reproduce
+        BUG-001 verbatim.
+      root_cause: |
+        player_movement.script:892 absorbs player_hit when ANY of
+        {berserker_active, ww_active, ghost_active} is true. spawner has a
+        SEPARATE list of absorb branches in on_player_killed_by. The two
+        lists must stay in sync; nothing enforces it.
+      fix_approach: |
+        (a) Single source of truth: extract a PLAYER_INVULNERABLE_STATES
+            list (or function is_player_invulnerable(state)) used by BOTH
+            sides — player_movement to absorb, spawner to revive killer.
+        (b) Add a unit-test-style assertion at script load: the absorb set
+            referenced in player_movement must equal the one in spawner.
+        (c) Until (a) lands: add a comment block to BOTH sites cross-
+            referencing the other ("if you add a state here, also add at
+            spawner.script:on_player_killed_by line N").
+      acceptance:
+        - "Adding a new absorb state requires editing exactly one location"
+        - "Or: a runtime check fails fast if the lists diverge"
+      tags: [absorb, state_consistency, defensive]
+
+    - id: BUG-003
+      title: "Killer enemy stuck-zombie if revive message arrives after GO deletion"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "log id 182, version 1.8.12 — added self.kill_committed flag in enemy.script; die() runs through alive=false IF kill_committed is set, then consumes the marker"
+      symptom: |
+        Theoretical: absorb path posts revive to killer, but a flame/squeegee
+        kill arriving the same frame deletes the enemy GO. The revive
+        message hits a non-existent URL (silent drop in Defold) — fine.
+        BUT if an effect KILLS the enemy via die() (alive=false + scheduled
+        go.delete), then on_revive runs first setting alive=true, the
+        scheduled delete still fires → no zombie, but the death animation
+        was canceled mid-way. Visible jank.
+      reproducer_steps: |
+        1. Activate ghost.
+        2. Position so flame trail under player overlaps an enemy that is
+           also colliding with player this frame.
+        3. Watch for enemy that flashes "dead" then disappears without the
+           usual two-stage burst animation.
+      fix_approach: |
+        on_revive could check a death-pending flag; only restore alive=true
+        if no death is pending. Alternatively: spawner on_player_killed_by
+        skips the revive if the killer's GO no longer exists (pcall
+        go.get_position before posting).
+      acceptance:
+        - "Death animation not interrupted when revive races a die()"
+        - "No stuck zombies in any combination of ghost+flame, ww+squeegee"
+      tags: [absorb, race, collision]
+
+    - id: BUG-004
+      title: "Two enemies kill-confirm same frame — verify first-killer guard holds"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "log id 182, version 1.8.12 — explicit self.killer_locked guard in spawner.on_player_killed_by; reset in apply_resettable_state"
+      symptom: |
+        HIT_CONFIRM_DELAY=0.03s. If two enemies start touching the player
+        in the same frame, both timers expire on the same later tick. Both
+        post player_killed_by. Spawner must atomically lock killing_strategy
+        on the first message; subsequent messages must no-op. Today the
+        guard is `if not self.active then return end` which works but is
+        coincidental — refactoring active=false out would re-open the bug.
+      fix_approach: |
+        Make the first-killer guard explicit: a dedicated self.killer_locked
+        boolean checked at function entry, set true on first commit. Comment
+        explains the invariant so a future refactor doesn't break it.
+      acceptance:
+        - "Documented invariant: first commit_player_kill wins; subsequent are no-ops"
+        - "Guard is explicit, not coincidental on self.active"
+      tags: [race, defensive, spawner_lifecycle]
+
+    - id: BUG-005
+      title: "Pushback during turret can launch enemy into instant player-hit"
+      severity: low
+      effort: S
+      status: wontfix
+      evidence: "log id 182 — verified turret_shield_handler.blast and on_pulse compute away = epos - player_pos correctly; no sign error"
+      symptom: |
+        Turret activate triggers blast_enemies_away (PUSHBACK). An enemy on
+        the player's far-side gets pushed AT the player (radial-from-player
+        means away vector has wrong sign for some configurations? — verify).
+        Pushback overrides movement direction for PUSHBACK_DURATION=0.28s,
+        bypassing kill_confirm if it lands while player is repositioning.
+      fix_approach: "Read turret_shield.blast — confirm it pushes away from player_pos in all cases. If yes, close as wontfix."
+      tags: [collision, race]
+
+    - id: BUG-006
+      title: "Compound berserker+ghost: which absorb branch wins in spawner?"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 183, version 1.8.13 — added precedence comment in spawner.on_player_killed_by; revive (ghost/ww) wins for compound state. Documented rationale: 'phase through' is strongest semantic"
+      symptom: |
+        Player picks berserker, then ghost before either expires. Enemy
+        touches player. Spawner checks is_revive() (ghost) FIRST, so enemy
+        gets revived. But berserker is ALSO active — the player-reads-as-
+        lethal state. Should the enemy die (berserker wins) or revive
+        (ghost wins)? Current behavior: revive wins. No reproducer yet;
+        spec-ambiguity bug.
+      fix_approach: |
+        Decide the precedence: berserker (player is killer) > ghost (phase)
+        probably makes more sense — if you're berserker, enemies should
+        die on touch regardless of phase. Swap the branch order in
+        on_player_killed_by OR document current behavior as intentional.
+      acceptance:
+        - "Documented precedence + one-line comment at the branch"
+      tags: [absorb, state_consistency, defensive]
+
+    - id: BUG-007
+      title: "commit_player_kill posts player_hit before player_killed_by"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 183, version 1.8.13 — added invariant comment in commit_player_kill; player_killed_by must post BEFORE player_hit so spawner can absorb-or-die before player applies cosmetic"
+      symptom: |
+        Order in enemy.script commit_player_kill:
+          msg.post spawner  "player_killed_by" ...
+          msg.post player   "player_hit"       ...
+        Both are delivered next frame. If spawner processes first (likely,
+        FIFO per queue), freeze-all fires BEFORE player.die() runs. Die()
+        then schedules balloon + death_pending. If player has been frozen
+        by an earlier pause, this interaction is untested. Probably fine
+        but worth a trace.
+      fix_approach: "Trace the msg_id order for one frame with logging; confirm no visual glitch. Document invariant."
+      tags: [race, defensive]
+
+    - id: BUG-008
+      title: "berserker activate while player is mid-death-balloon"
+      severity: low
+      effort: S
+      status: done
+      evidence: "player_movement.on_powerup_collected: early-return when state.death_pending. Drops the powerup entirely (hit happened first; the run is over). Comment block at the guard explains the precedence and where to add a 1-frame grace if we ever revisit."
+      symptom: |
+        Player picks berserker the same frame they take a fatal hit.
+        commit_player_kill posts player_killed_by + player_hit. Spawner
+        sees berserker_active=false (powerup hasn't activated yet) → death
+        path. Player receives berserker activation message (next frame),
+        flips state.berserker_active=true. But player is already in
+        death_pending. Result: player dies despite picking berserker.
+        Could be intentional (the touch happened first) or a feels-bad bug.
+      fix_approach: |
+        Either: (a) document as intentional (frame-perfect race, very rare),
+        or (b) add 1-frame grace where berserker activation cancels a
+        pending death. (a) is simpler; (b) requires death_pending check in
+        powerup_collected handler.
+      acceptance:
+        - "Documented decision in commit_player_kill / on_player_killed_by"
+      tags: [absorb, race, defensive]
+
+    - id: BUG-009
+      title: "ww_active and turret_active mutex — verify no compound state"
+      severity: low
+      effort: S
+      status: done
+      evidence: "spawner.on_activate_turret early-returns if self.ww_active; wild_west_handler.activate early-returns if self.turret_active_flag. Pickup is wasted in the rare overlap, which is acceptable vs. softlock risk from compound input contracts."
+      symptom: |
+        Both wild_west and turret freeze the player in aim mode.
+        wild_west.activate sets self.ww_active=true and freezes cone enemies.
+        turret activate sets state.turret_active=true and broadcasts dodge_mode.
+        If picked back-to-back, who owns the player input? state checks
+        turret_active first (line 845 in player_movement). ww_active prevents
+        movement (line 852) but turret takes input. Verify the compound
+        state isn't a softlock.
+      fix_approach: "Trace: pick turret, then ww 0.5s later. Does player respond to either's input contract correctly? If not, mutex on activation."
+      tags: [powerup, state_consistency]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FAMILY 2: SPAWNER STATE CONSISTENCY
+  # ═════════════════════════════════════════════════════════════════
+  # Bugs where the spawner's flags or collections don't match the visible
+  # game state — usually surfaces as "spawn stops", "powerup never appears",
+  # "kill count drifts".
+  spawner_state_consistency:
+
+    - id: BUG-101
+      title: "self.active=false from any absorb-bug variant blocks restart cleanup"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "log id 182, version 1.8.12 — added turret_bullets cleanup to reset_state; apply_resettable_state already resets all flags unconditionally"
+      symptom: |
+        If BUG-001 (or future variant) flips self.active=false while player
+        is alive, the next restart_game message hits reset_state which
+        re-applies state — but mid-flight powerups created during the half-
+        broken state may not be cleaned up cleanly. Verify reset_state is
+        idempotent across this corrupt state.
+      fix_approach: "Audit reset_state; ensure it's a TOTAL reset regardless of incoming flag values. Add a smoke test: corrupt state then restart, expect clean run."
+      tags: [spawner_lifecycle, state_consistency, defensive]
+
+    - id: BUG-102
+      title: "ww_active stays true if player_killed_by takes ghost-absorb path during ww"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "log id 182, version 1.8.12 — resolved as side-effect of BUG-002. Compound state (ghost+ww) takes the unified is_revive() branch; no double-cleanup risk regardless of which state expires first"
+      symptom: |
+        Compound state: ghost AND ww both active (player picked both before
+        either expired). Enemy hits during ww — spawner takes ghost branch
+        (first check), revives killer, returns. ww_active is never cleaned
+        up here — but the existing ww-cleanup block at the BOTTOM of
+        on_player_killed_by would have run if we'd taken the death path.
+        Current code: ww keeps running, which is correct (player survived).
+        Likely fine, but confirm no double-cleanup on a real death.
+      fix_approach: "Trace: player with both ghost+ww; ghost expires; enemy lands hit (no ghost, ww still active). Should now hit ww-revive branch. Verify."
+      tags: [absorb, state_consistency]
+
+    - id: BUG-103
+      title: "difficulty_phase ratchets up but never resets if survival_time glitches"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 183, version 1.8.13 — added invariant comment at the ratchet site; survival_time MUST stay monotonic; future resume-from-save features must preserve this or recompute bidirectionally"
+      symptom: |
+        update() computes new_phase from survival_time against static
+        thresholds and raises difficulty_phase only if new_phase > current.
+        If survival_time ever decreases (e.g., a future resume-from-save
+        feature, or a monotonic-clock glitch), the phase can't fall back.
+        Not reproducible today (survival_time is monotonic) but locks in a
+        subtle invariant that future features might violate.
+      fix_approach: |
+        Document the invariant at the ratchet line: "survival_time MUST be
+        monotonic; difficulty_phase will not walk backwards." OR make
+        phase recompute bidirectional (allow falls) if saves are added.
+      tags: [spawner_lifecycle, defensive]
+
+    - id: BUG-104
+      title: "paused flag sticky if pause arrives during game-over balloon window"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 183, version 1.8.13 — VERIFIED player_movement.default_state() unconditionally sets state.paused=false (line 117) and is called by restart() at line 896. No code change needed; pre-existing-correct"
+      symptom: "Death flow: pause during balloon could leak state.paused=true into next run if restart() didn't reset. Confirmed pre-existing-correct via default_state()."
+      fix_approach: "No code change — already handled by default_state()."
+      tags: [spawner_lifecycle, state_consistency]
+
+    - id: BUG-105
+      title: "max_enemies dropped to CAP_MIN=2 mid-run with no recovery feedback"
+      severity: low
+      effort: S
+      status: done
+      evidence: "spawner.script:165 — CAP_MIN raised from 2 to 5 with rationale comment at the constant"
+      symptom: |
+        FPS-adapt cap can fall from 25 → 2 over many bad windows. The player
+        suddenly faces a near-empty arena with no explanation. Spawn rate
+        feels broken; reads as a bug not a thermal-throttle response.
+      fix_approach: |
+        Either: (a) raise CAP_MIN to 4-5 so the gameplay never feels dead,
+        or (b) show a transient "performance mode" indicator when cap drops
+        below 8. (a) is simpler and protects gameplay; (b) is a polish.
+      tags: [spawner_lifecycle, defensive, ux]
+
+    - id: BUG-106
+      title: "PHASE_SPAWN_INTERVALS could be tuned below dt — every-frame spawns"
+      severity: low
+      effort: S
+      status: done
+      evidence: "spawner.script:458 — SPAWN_INTERVAL_FLOOR = 0.05 (~3 frames at 60 FPS); applied via math.max in tick_enemies"
+      symptom: |
+        At 30 FPS, dt = 0.033s. PHASE_SPAWN_INTERVALS[3] is 1.2s — far above
+        dt. But if a future tuning pass drops below dt, tick_enemies fires
+        a spawn every frame until max_enemies cap is hit. Defensive: floor
+        the spawn interval at 1.5 * 1/60 = 0.025s.
+      fix_approach: "Add `local SPAWN_INTERVAL_FLOOR = 0.05` clamp at tick_enemies. Also document red line in balance_llm_teaching.yaml."
+      tags: [spawner_lifecycle, defensive, balance_yaml_sot]
+
+    - id: BUG-107
+      title: "kill_count display can desync if /kill_display message dropped"
+      severity: low
+      effort: S
+      status: wontfix
+      evidence: "Defold in-process msg.post is reliable; the GO-deleted-mid-tick scenario is theoretical and would also corrupt many other handlers if it happened. Not worth a periodic re-broadcast watchdog. Reopen on first observed desync."
+      symptom: |
+        spawner.on_enemy_died posts add_kill to /kill_display#kill_display.
+        Defold async messaging is reliable in-process, but if the GO is
+        deleted/recreated mid-tick (unlikely but possible during proxy
+        load), the message drops. Spawner kill_count and HUD display
+        diverge. No reproducer; defensive.
+      fix_approach: "Fire-and-forget today. Could mirror with a periodic re-broadcast of authoritative count from spawner. Probably wontfix unless reproduced."
+      tags: [state_consistency, defensive, telemetry]
+
+    - id: BUG-108
+      title: "Spawner *_ids tracking lists grow unbounded within a single run"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "spawner.script — bt_bullet_ids / cascade_ids / ww_aim_ids now keyed by tostring(id); each handler push uses keyed insert; bt_bullet/cascade/ww_aim .scripts post *_gone before go.delete; spawner on_message removes O(1). Tables now hold only LIVE entries. flame_ids in player_movement is left append-only (resets each restart; one entry per 0.15s during flame window only)."
+      symptom: |
+        BUG-302 added bt_bullet_ids / cascade_ids / ww_aim_ids on spawner
+        state. Each factory.create site appends; nothing removes on natural
+        self-delete (bt_bullet completes its 0.3s anim, cascade completes
+        its hop, ww_aim completes travel). A long run with frequent powerup
+        use accumulates a long list of stale ids — pcall in reset_state is
+        cheap, but ipairs walks a growing list every frame's worth of
+        late references. Same shape: player_movement.state.flame_ids grows
+        unbounded during any flame window (one entry every FLAME_INTERVAL
+        ≈ 0.15s, never removed until restart).
+      root_cause: |
+        Append-only tracking — no completion notification back to spawner
+        from bt_bullet.script / cascade.script / ww_aim.script / flame.script.
+        turret_bullets pattern is the correct shape: bullet posts
+        "bullet_gone" on self-delete, spawner removes from the keyed table.
+      fix_approach: |
+        Each *.script posts "<name>_gone" with its id at go.delete sites
+        (collision_response, anim callback, LIFETIME exit). Spawner /
+        player_movement on_message removes by id. Convert lists to keyed
+        tables (id-string → id) so removal is O(1).
+      acceptance:
+        - "After 10 minutes of cascade/flame use, _ids tables hold only
+          currently-live entries"
+        - "reset_state still cleans correctly — pcall absorbs any race"
+      tags: [state_consistency, spawner_lifecycle, defensive]
+
+    - id: BUG-111
+      title: "Hard-mode runs still blocked by client-side dedup after BUG-110"
+      severity: critical
+      effort: S
+      status: done
+      evidence: "telemetry.lua M.scoreboard rewritten to always send (no last_score/last_time dedup); show_score in game_over.gui_script now passes the CURRENT run's score+time (not best_score/best_time). The half-working PB+cutoff dance (TEL-004) was removed entirely — M.weekly_cutoff and M.refresh_weekly_cutoff deleted. Server keeps max-per-nickname so duplicate submissions are harmless."
+      symptom: |
+        After BUG-110 fixed is_hard propagation, hard runs that did NOT beat
+        the player's all-time personal best were STILL silently dropped.
+        Player picks HARD, scores 80 kills, but their normal-mode PB is 100;
+        save_logic kept best_score=100; show_score called scoreboard(100,...);
+        in-memory last_score (loaded from disk at module init) was also 100;
+        dedup matched and the upload returned silently. The 80-kill hard run
+        never reached the server. Worse: the weekly leaderboard would age
+        out the player's prior entry with no path to refresh — dedup blocked
+        every subsequent attempt at the same PB.
+      root_cause: |
+        M.scoreboard (telemetry.lua) deduped against last_score/last_time
+        loaded once at module init from SAVE_PATH. show_score passed the
+        all-time best, not the current run, so any sub-PB hard run hit the
+        dedup and was dropped. The TEL-004 cutoff escape hatch required
+        cutoff > 0, which it isn't on the first game-over of a launch
+        (async refresh hasn't completed) — so the first hard run was
+        especially vulnerable.
+      fix: |
+        Two-line change in spirit, multi-file in execution:
+        - telemetry.lua M.scoreboard: drop the dedup; always send.
+          Removed M.weekly_cutoff / M.refresh_weekly_cutoff (their only
+          consumer was the now-deleted cutoff gate in show_score).
+        - game_over.gui_script show_score: call telemetry.scoreboard with
+          (score, time, nickname.get()) — the CURRENT run, not best.
+          Removed the cutoff/force_scoreboard dance and the init() prime
+          of refresh_weekly_cutoff.
+      acceptance:
+        - "Hard run with kills < normal-mode PB still appears on the weekly leaderboard"
+        - "Two hard runs scoring identical kill+time both appear (server has no dedup)"
+        - "First hard game-over of an app launch uploads (no async cutoff dependency)"
+        - "Normal-mode runs still don't upload (leaderboard_eligible gate intact)"
+      tags: [telemetry, state_consistency]
+
+    - id: BUG-110
+      title: "Hard-mode records never reach the leaderboard — set_difficulty drops the hash"
+      severity: critical
+      effort: S
+      status: done
+      evidence: "spawner.on_set_difficulty now persists self.difficulty = message.difficulty in addition to deriving difficulty_phase. Before this fix, self.difficulty stayed at hash('normal') from init forever; show_game_over forwarded that to game_over.gui_script, where leaderboard_eligible's is_hard check (set from message.difficulty == hash('hard')) evaluated false. Every hard-mode personal best was silently dropped at the upload gate."
+      symptom: |
+        Player runs hard mode, beats their own record, sees the new BEST line
+        on the game-over screen — but the score never appears on the
+        leaderboard. No error, no toast, no sign anything failed.
+      root_cause: |
+        spawner.script:1041 on_set_difficulty derived difficulty_phase from
+        the incoming hash but never wrote message.difficulty back to
+        self.difficulty. on_player_died posts show_game_over with
+        difficulty=self.difficulty — always the init value hash('normal').
+        game_over.gui_script:394 sets self.is_hard = (message.difficulty ==
+        hash('hard')) → always false. leaderboard_eligible AND'd against
+        is_hard → upload gate always rejected.
+      fix: |
+        Single-line fix in on_set_difficulty: self.difficulty = message.difficulty
+        ahead of the phase derivation.
+      acceptance:
+        - "Hard-mode personal best lands on the weekly leaderboard"
+        - "is_hard reflects the actual selected difficulty in game_over"
+      tags: [telemetry, state_consistency, spawner_lifecycle]
+
+    - id: BUG-109
+      title: "Mutex-rejected powerup pickup gives no player feedback"
+      severity: low
+      effort: S
+      status: done
+      evidence: "Both mutex-rejection sites (spawner.on_activate_turret early-return on ww_active; wild_west_handler.activate early-return on turret_active_flag) now msg.post '/player#player_movement' 'powerup_rejected'. player_movement.on_message handler pushes a special collect_burst with rejected=true; tick_collect_bursts renders rejected bursts INWARD (BURST_TRAVEL * (1-t)) in dim red — visually distinct from the radial OUTWARD burst of a real collection. Powerup GO is already consumed by powerup.script collision_response (no re-tap risk); the inverted burst surfaces 'pickup didn't take' without a label."
+      symptom: |
+        BUG-009 added a mutex: picking turret while ww is aiming (or vice
+        versa) silently drops the new pickup. Player taps the powerup —
+        nothing happens. Reads as a bug, not as an intentional rejection.
+      fix_approach: |
+        On rejection, still consume the powerup GO (so the player can't
+        re-tap) AND fire a brief tint flash + "AIM ACTIVE" floating text
+        so the rejection is legible. Or: if ww is mid-aim, queue the
+        turret activation for after ww finish_ww (1-2 seconds later).
+      acceptance:
+        - "Player can distinguish 'powerup didn't work' from 'powerup
+          deferred / consumed-but-rejected' visually"
+      tags: [powerup, ux, defensive]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FAMILY 3: COLLISION LIFECYCLE
+  # ═════════════════════════════════════════════════════════════════
+  # Bugs around enemy.alive, kill_pending, collision_response timing.
+  collision_lifecycle:
+
+    - id: BUG-201
+      title: "Frozen enemy still emits collision_response on player overlap"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 182, version 1.8.12 — added self.frozen early-return to on_player_touch and on_hit_enemy in enemy.script"
+      symptom: |
+        Enemy that's frozen (self.frozen=true) skips its update() body —
+        but the collision component keeps firing collision_response on
+        physical overlap. on_player_touch reads self.alive but doesn't
+        check self.frozen, so a frozen enemy in physical contact can still
+        start a kill_pending. Within HIT_CONFIRM_DELAY the player must
+        escape; on a frame-perfect overlap the kill commits despite the
+        enemy being "frozen".
+      fix_approach: "on_player_touch: early-return if self.frozen. Mirror in on_hit_enemy. Document the invariant."
+      tags: [collision, state_consistency]
+
+    - id: BUG-202
+      title: "kill_pending leaks across run if player dies mid-confirm"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 182, version 1.8.12 — die() now clears self.kill_pending defensively; on_revive does the same"
+      symptom: |
+        Player dies to enemy A. Enemy B is mid kill_confirm_timer at that
+        moment. Spawner freezes everyone — including B. B's update() halts
+        on self.frozen, never reaching tick_kill_confirm to clear the flag.
+        Restart calls reset_state which clears self.enemies — but the GO is
+        deleted before the next update tick anyway. Probably fine; verify
+        no leaked state on rapid restart.
+      fix_approach: "Add kill_pending=false to die() body for safety. Cheap defensive guard."
+      tags: [collision, defensive]
+
+    - id: BUG-203
+      title: "separate_from can push enemy outside arena bounds"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 183, version 1.8.13 — enemy.separate_from now clamps post-shove position to BOUNCE_MARGIN bounds on both axes; mirrors the BOUNCE_BILLIARD inline clamp"
+      symptom: |
+        enemy.late_update calls separate_from(my_pos, other_pos, dt) which
+        applies lateral SEPARATION_FORCE * dt. No BOUNCE_MARGIN clamp. An
+        enemy near the wall can be shoved past the visible area by another
+        enemy's pending_sep. For BOUNCE_BILLIARD strategy this is worked
+        around inside update(); for others, the enemy drifts off-screen
+        and becomes un-dodgeable or un-reachable.
+      fix_approach: |
+        After applying separation, clamp new pos to
+        [-(SCREEN_HALF_W - BOUNCE_MARGIN), +(SCREEN_HALF_W - BOUNCE_MARGIN)]
+        on both axes. Mirror the billiard clamp that already exists.
+      acceptance:
+        - "Enemy never renders outside BOUNCE_MARGIN after separate_from"
+      tags: [collision, defensive]
+
+    - id: BUG-204
+      title: "FPS_adapt enemy cap can thrash on load spikes"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 183, version 1.8.13 — spawner.tick_fps_adapt now requires 2 consecutive bad windows before dropping max_enemies; fps_consecutive_bad reset on borderline or ascending windows"
+      symptom: |
+        tick_fps_adapt raises cap only when avg_fps >= FPS_TARGET - 1; drops
+        when < FPS_TARGET - 2. A sustained 1fps gap leaves the cap unchanged,
+        but a transient spike (dt briefly large) can drop it by several
+        before recovery. Combined with 2s ADAPT_INTERVAL, a single
+        bad tick can halve the spawn cap for a sustained period.
+      fix_approach: |
+        Use median-of-window instead of mean for the FPS estimate to reject
+        dt spikes. Alternatively, rate-limit cap drops to 1 per ADAPT_INTERVAL
+        (already the case) AND only after 2 consecutive bad windows.
+      tags: [spawner_lifecycle, defensive]
+
+    - id: BUG-205
+      title: "HIT_CONFIRM_TOUCH_TIMEOUT vs paused — stale touch revives on resume"
+      severity: low
+      effort: S
+      status: done
+      evidence: "enemy.script:1062 — freeze handler now resets self.kill_pending=false and touch_frame_age=0; spawner broadcasts freeze on pause so the stale touch can't carry across resume"
+      symptom: |
+        Player touches enemy → kill_pending=true, kill_confirm_timer counts
+        down. Player pauses. tick_kill_confirm doesn't run during pause. On
+        resume, the timer continues from where it stopped — but the player
+        may have moved during the pause menu touch (e.g. holding finger on
+        the resume button area). The kill commits despite no actual contact
+        at resume time.
+      fix_approach: |
+        Either: (a) reset kill_pending in on_pause_game so resume starts
+        fresh, or (b) refresh touch_frame_age = 0 on first frame after
+        unfreeze. (a) is safer; loses 30ms of confirm window on resume.
+      tags: [collision, race, defensive]
+
+    - id: BUG-206
+      title: "Tackle continues into deleted-enemy space — looks like a missed lunge"
+      severity: low
+      effort: S
+      status: wontfix
+      evidence: "log id 185 — bug premise was incorrect. Tackle's target is the PLAYER, not another enemy; player can't die mid-tackle (player_died doesn't fire while alive). If the TACKLER itself dies mid-tackle (e.g. to a bullet), update returns early on alive=false — tackle stops naturally. Non-issue."
+      symptom: |
+        Tackle direction is captured at try_tackle time. If the target enemy
+        dies (bullet, flame, squeegee) during TACKLE_DURATION=0.25s, the
+        tackler keeps lunging through empty space toward where the target
+        was. Visually OK (enemy is dead, who cares?), but if the lunge
+        crosses the player while the target was between them, a second
+        kill_pending could start without the player intending to engage.
+      fix_approach: |
+        Add a "did the target die?" check in tick_tackle — if yes, abort
+        the tackle (set tackle_timer=0). Or accept as intentional lunge
+        commitment and document.
+      tags: [collision, race, defensive]
+
+    - id: BUG-207
+      title: "HIT_CONFIRM_DELAY=0.03s shorter than dt at 30fps — single-frame commits"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "enemy.script:91 — HIT_CONFIRM_FRAMES=2 (and HIT_CONFIRM_TOUCH_FRAMES=2); kill confirm and touch-abort are now frame-counted, not seconds-based, so 30fps gets the same 2-frame grace as 60fps"
+      symptom: |
+        At 60fps dt=0.0166s, HIT_CONFIRM_DELAY=0.03s gives ~2 frames of
+        grace (the original intent). At 30fps (low-end devices), dt=0.033s
+        EXCEEDS the delay — kill commits in the same frame the touch starts.
+        The race-fixing intent is lost on low-end hardware. Slowest devices
+        get the harshest hit confirmation.
+      fix_approach: |
+        Either: (a) raise HIT_CONFIRM_DELAY to max(0.03, 2*dt) at runtime
+        (compute from FPS estimate already in spawner), or (b) define as
+        N_FRAMES=2 and multiply by dt. (b) is cleaner; ties grace to frames
+        not real time.
+      tags: [collision, race, defensive]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FAMILY 4: POWERUP LIFECYCLE
+  # ═════════════════════════════════════════════════════════════════
+  # Bugs around powerup GO cleanup on restart, timer warnings after
+  # deactivation, and cross-powerup state clashes.
+  powerup_lifecycle:
+
+    - id: BUG-301
+      title: "flame trail GOs may leak on restart"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "player_movement.script default_state adds flame_ids list; tick_flame pushes each factory.create id; restart() drains the list with pcall(go.delete) before resetting state"
+      symptom: |
+        Flame powerup creates trail GOs via factory.create during its
+        active window. On reset_state, self.enemies/powerups/bombs/snipers
+        are deleted and turret_bullets (BUG-101) too — but flame trail GOs
+        aren't tracked in spawner state. If a restart hits while flame is
+        active, trail GOs orphan into the next run. Audit flame_handler
+        for its own tracking + cleanup path.
+      fix_approach: |
+        Either (a) track flame GO IDs in spawner (mirror turret_bullets),
+        or (b) have flame_handler expose a M.cleanup(self) called from
+        reset_state. (b) keeps SRP — handler owns its collection.
+      tags: [powerup, spawner_lifecycle, state_consistency]
+
+    - id: BUG-302
+      title: "bt_bullet / cascade / ww_aim GOs — audit for restart leak"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "spawner.script apply_resettable_state seeds bt_bullet_ids/cascade_ids/ww_aim_ids; each handler push id at factory.create site; reset_state pcall(go.delete) walks all three lists before apply_resettable_state. Same pattern as BUG-101 (turret_bullets)."
+      symptom: |
+        Same pattern as BUG-301 for three more powerup handlers:
+          - bullet_time_handler creates bt_bullet_factory GOs
+          - cascade_handler creates cascade_factory GOs
+          - wild_west_handler creates ww_aim_factory GOs
+        None are tracked in spawner collections. Restart mid-effect leaves
+        GOs in the scene. Verify each handler's cleanup or add M.cleanup().
+      fix_approach: "Per-handler M.cleanup(self) hook called from reset_state. Mirror BUG-101 pattern for turret_bullets."
+      tags: [powerup, spawner_lifecycle, state_consistency]
+
+    - id: BUG-303
+      title: "powerup_warned flags may not reset on abrupt powerup end"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 183, version 1.8.13 — VERIFIED player_movement.default_state() resets every *_warned flag (flame/ice/turret/berserker/bt/ghost/ironman/laser). No drift possible across runs"
+      symptom: |
+        Each timed powerup has a <name>_warned flag gated by
+        POWERUP_WARN_TIME (1.5s before expiry). tick_<name> sets warned=true
+        when timer drops below threshold, then clears on deactivation.
+        If deactivation is bypassed (e.g., player dies mid-powerup, restart
+        skips the natural tick chain), the warned flag carries into the
+        next run via default_state(). Verify default_state resets every
+        warned flag.
+      fix_approach: "Audit default_state() in player_movement — confirm every *_warned field is reset. Add any missing."
+      tags: [powerup, state_consistency, defensive]
+
+    - id: BUG-304
+      title: "Powerup pickup absorbed by berserker — both events same frame"
+      severity: low
+      effort: S
+      status: done
+      evidence: "Trace 2026-04-26: Defold async msg.post is FIFO per queue. on_player_killed_by (enemy → spawner) and on_powerup_collected (powerup → player) land on different on_message queues. Both succeed independently: spawner takes berserker absorb branch (revive killer enemy), player.on_powerup_collected applies the new pickup. If the new pickup IS berserker, state.berserker_active stays true with timer reset (extension semantic). If it's a different powerup, that powerup activates ON TOP of berserker (the existing handler doesn't deactivate berserker — by design, powerups stack). No order ambiguity that affects outcome. No code change."
+      symptom: |
+        Player in berserker mode walks over a powerup. Same frame: enemy
+        also touches player. Berserker absorb fires (enemy dies). Powerup
+        collection fires (state.berserker_active resets to true via re-pickup
+        of berserker, OR new powerup activates over berserker).
+        Order ambiguity: did the player "kill" the enemy and "collect" the
+        powerup, or did the powerup activate before the kill resolved?
+      fix_approach: "Trace one frame with both events; document expected resolution. Likely no code change needed if both flow correctly."
+      tags: [powerup, race]
+
+    - id: BUG-305
+      title: "ironman arm GO not deleted on player die"
+      severity: low
+      effort: S
+      status: done
+      evidence: "spawner.script:920 player_died handler — calls ironman.deactivate(self) if self.iron_active. Bug premise was partially wrong: ironman is draw_line-only (no GO), but the iron_active flag could persist into the next run; deactivate clears it"
+      symptom: |
+        ironman_handler creates an arm GO that spins around the player.
+        On player die, ironman tick stops (state.alive guard) but the arm
+        GO isn't go.delete'd. It freezes in mid-spin position. Visible
+        leftover during the death balloon. Audit ironman_handler.deactivate
+        and add to player_movement.die() if missing.
+      fix_approach: "Have die() send 'deactivate_ironman' to spawner if iron_active=true. Mirror for any other player-spawned GOs."
+      tags: [powerup, state_consistency, defensive]
+
+    - id: BUG-306
+      title: "Bomb detonation during turret_active — pushback + tackle interaction"
+      severity: low
+      effort: S
+      status: done
+      evidence: "Trace 2026-04-26: enemy.script MESSAGE_HANDLERS dispatches hash('kill') → die() which sets self.alive=false immediately. update() guards on alive — tick_pushback (and every other tick) becomes a no-op the same frame. So bomb's kill posts always win over turret pushback regardless of compound velocity. The visual is: enemy stops mid-pushback, plays burst, GO deletes. No code change."
+      symptom: |
+        Bomb detonates near the player during turret. Bomb's blast kills
+        nearby enemies via msg.post 'kill'. Turret's pushback (active
+        during turret) is also pushing them. Compound velocity could
+        eject enemies far past the bomb radius before they die.
+      fix_approach: "Trace: detonate bomb during turret. Verify enemies in radius receive kill regardless of pushback velocity. If not, kill takes precedence over pushback."
+      tags: [powerup, race]
+
+    - id: BUG-307
+      title: "death_pending guard drops powerup pickup — no GO consumption check"
+      severity: low
+      effort: S
+      status: wontfix
+      evidence: "Audit 2026-04-26: option (a) requires a cross-script request/accept handshake (powerup posts request → player accepts/rejects → powerup acts). That adds collision/timing edge cases (re-collision while pending, message drops on player GO state changes) disproportionate to the low-severity feels-bad. Option (b) is purely cosmetic and the death balloon (~2.5s) immediately consumes player attention right after the lost activation — the visual fiction has a very short window. Reopen if a user actually reports it."
+      symptom: |
+        BUG-008 fix early-returns from on_powerup_collected when
+        state.death_pending. The powerup GO IS deleted by powerup.script
+        on the collision (handled there, not here), so visually the
+        powerup vanishes — but the player feels both: "I just picked it"
+        + "I died anyway, and never got it." Reads as a save-then-died
+        tease, which is the exact thing BUG-008 wanted to prevent. The
+        guard is correct in dropping the activation; the visual fiction
+        ("powerup eaten + nothing happened") is the new feels-bad.
+      fix_approach: |
+        Either (a) refuse the powerup GO collision while death_pending
+        (powerup.script reads player state), or (b) play a brief "missed"
+        animation on the powerup GO — implode rather than the usual
+        collect anim. (a) keeps the powerup respawnable; (b) burns it
+        but is honest. Consider (a) for "non-grace" semantic alignment.
+      tags: [powerup, race, ux]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FAMILY 5: TELEMETRY / SESSION
+  # ═════════════════════════════════════════════════════════════════
+  # Bugs that corrupt or lose analytics data sent to /balance endpoints.
+  telemetry_session:
+
+    - id: BUG-401
+      title: "session_id regenerated per run — breaks longitudinal tracking"
+      severity: low
+      effort: S
+      status: done
+      evidence: "session.lua persists device_id via sys.save (mobilegame/device); minted on first run, reused thereafter. start_run includes it in the session table; spawner.on_player_died propagates it through show_game_over → game_over.gui_script run_meta → telemetry.payload_death body.device_id."
+      symptom: |
+        session.start_run() generates a fresh session_id on every
+        reset_state. Per-run tracking works, but correlating multiple
+        runs from the same user (e.g., "does session length drop after
+        the 5th death?") requires a stable per-device ID too.
+      fix_approach: |
+        Add a device_id persisted via sys.save/load (once per install).
+        Send both session_id and device_id in death events. Server can
+        group by device for longitudinal; by session for per-run.
+      tags: [telemetry]
+
+    - id: BUG-402
+      title: "kill_buckets silent overflow past KILL_BUCKET_MAX"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 183, version 1.8.13 — record_kill_in_bucket now drops kills past KILL_BUCKET_MAX entirely instead of accumulating into bucket[240]. Tail data lost beyond 20min; better than misleading"
+      symptom: |
+        record_kill_in_bucket clamps idx to KILL_BUCKET_MAX=240 (20 min).
+        For runs longer than 20 min, every subsequent kill writes to
+        the same idx (240). No corruption, but the last bucket
+        accumulates all late-game kills into one 5s slot, polluting
+        the trajectory at the tail.
+      fix_approach: |
+        Option A: stop recording once idx > KILL_BUCKET_MAX (tail data lost).
+        Option B: server-side warning + trim.
+        Document the trim in the telemetry_buckets_pattern comment block.
+      tags: [telemetry, defensive]
+
+    - id: BUG-403
+      title: "kill_buckets json.encode of empty array sends '[]' string — server parse?"
+      severity: low
+      effort: S
+      status: done
+      evidence: "spawner.on_player_died:987 — sends {0} sentinel when next(self.kill_buckets) is nil so the server sees a uniform 1-element shape and can't divide-by-zero on mean_kills."
+      symptom: |
+        Player dies with 0 kills. self.kill_buckets is {} (empty Lua table).
+        json.encode({}) returns "[]" (correct JSON empty array). Server
+        parses fine — but does the analytics aggregator's kill_trajectory
+        derivation handle a 0-length input array gracefully? Could divide-
+        by-zero on mean_kills computation if not guarded.
+      fix_approach: "Verify server-side or add a sentinel value (e.g., always send [0] for empty)."
+      tags: [telemetry, defensive]
+
+    - id: BUG-404
+      title: "FAVE poll vote stored only on game_over — lost if app closes"
+      severity: low
+      effort: S
+      status: done
+      evidence: "poll_powerup.vote() persists to sys.save (mobilegame/scores favorite_powerups) on every tap (line 128) AND fires telemetry.send_powerup_vote (line 129). Bug premise is partially wrong — the local store is immediate. The remaining risk is network-loss retry, which is a separate enhancement (telemetry layer should handle, not the poll)."
+      symptom: |
+        top_voted_powerups is populated from FAVE poll on the game_over
+        screen. If the user closes the app before tapping a vote (or the
+        app is backgrounded mid-screen), the vote isn't stored locally.
+        Power-down loses that data point. Modest impact on small-n
+        analytics like the 24-vote total in id 177.
+      fix_approach: |
+        Persist vote intent locally (sys.save) when a button is tapped,
+        send on next launch if not yet uploaded. Mirror the device_id
+        sys.save infrastructure (BUG-401) — solve together.
+      tags: [telemetry, defensive]
+
+    - id: BUG-405
+      title: "A/B bucket recorded as 0-kill if player quits before any kill"
+      severity: low
+      effort: S
+      status: done
+      evidence: "telemetry.send_death drops events with time_alive < SHORT_RUN_FLOOR (2.0s). Picked client-side suppression over server-side filter so we don't transport the noise at all."
+      symptom: |
+        session.start_run() assigns interval_bucket on first start. If the
+        player quits before any kill (just opens the app and dismisses),
+        no game_over fires, no telemetry sent. But if they die at 0s with
+        0 kills (touched by spawn enemy), the bucket is recorded as
+        survival=0, kpm=0. Repeated app-opens biasing the bucket means
+        downward.
+      fix_approach: |
+        Either: (a) discard runs with survival_seconds < 2.0 server-side,
+        or (b) suppress the death event client-side under the threshold.
+        (a) is cleaner — keep the data, filter at analytics layer.
+      tags: [telemetry, balance]
+
+    - id: BUG-406
+      title: "device_id sys.save failure silently regenerates id every launch"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "session.lua load_or_mint_device_id captures sys.save's bool return; on failure prints a one-shot warn (_save_warned latch). Cached id stays stable for the current process; next launch retries the save."
+      symptom: |
+        session.lua load_or_mint_device_id calls sys.save without checking
+        the return value. On disk-full / sandboxed-storage / IO-permission
+        failures, the save returns false but we proceed as if it succeeded.
+        Next launch: sys.load returns empty → mint a fresh device_id again.
+        Server sees the same install as a new device every launch, breaking
+        BUG-401's longitudinal grouping.
+      fix_approach: |
+        Capture sys.save's bool return; on failure, print a one-shot warn
+        (don't spam) and fall back to a process-stable random id (still
+        better than per-call regen — at least the current session is
+        consistent). Retry the save on next start_run.
+      acceptance:
+        - "Save failure is observable in logs"
+        - "Subsequent runs in the same launch reuse the same minted id"
+      tags: [telemetry, defensive]
+
+    - id: BUG-407
+      title: "http.request has no explicit timeout — hung server stalls future calls"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "telemetry.lua — POST_OPTS={timeout=5} for fire-and-forget POSTs, GET_OPTS={timeout=10} for leaderboard fetches that render into UI. Both passed as the trailing options arg to http.request."
+      symptom: |
+        telemetry.send and fetch_leaderboard call http.request without a
+        timeout option. Defold's default is generous (often 30s+). A slow /
+        unreachable server holds the connection, and on platforms with a
+        low parallel-request cap (HTML5: ~6 per origin), repeated game-over
+        retries can saturate the pool — leaderboard fetches start failing
+        with no obvious cause.
+      fix_approach: |
+        Pass a timeout option (5s for telemetry POST, 10s for leaderboard
+        GET). Defold http.request supports `timeout` in the options table.
+        On timeout, on_response receives status=0 (or a Defold error code);
+        existing non-200 branches handle it.
+      acceptance:
+        - "All http.request call sites pass timeout"
+        - "Stalled server doesn't tie up multiple in-flight requests"
+      tags: [telemetry, defensive, performance]
+
+    - id: BUG-408
+      title: "No telemetry retry / offline queue — failed POSTs are lost"
+      severity: medium
+      effort: M
+      status: done
+      evidence: "telemetry.lua now persists failed POST bodies to sys.save (mobilegame/telemetry_queue) capped at QUEUE_MAX=50. Strategy is amortized retry — every send() first tries to drain ONE queued entry via send_inner, then attempts the live event. Both can re-queue on failure. Offline runs buffer events; the next successful send drains them in FIFO order. Cap drops oldest first (recent runs more diagnostically valuable than week-old failures). _queue_warned latch keeps the save-failure print one-shot. No background poll/heartbeat — relies on natural traffic to drain, which mirrors the existing fire-and-forget POST shape."
+      symptom: |
+        telemetry.send fires-and-forgets. on_response prints on non-200 but
+        does NOT retry. If the device is offline (subway, airplane mode) or
+        the server is briefly down, every death/play/scoreboard event for
+        that period vanishes. Hours of analytics gap with no signal it
+        happened. Repeats the BUG-404 pattern at the transport layer.
+      fix_approach: |
+        sys.save a per-event queue (capped, e.g., 50 entries) on send
+        failure or non-200. On next start_run (or every N seconds with
+        connectivity), retry-flush in order. Drop oldest if cap reached.
+        Mirror BUG-401's sys.save infrastructure.
+      acceptance:
+        - "Offline run: events buffered, sent on next online launch"
+        - "Server-down for 1h: no event loss after recovery"
+      tags: [telemetry, defensive]
+
+    - id: BUG-409
+      title: "os.time clock jumps corrupt event timestamps"
+      severity: low
+      effort: S
+      status: done
+      evidence: "telemetry.lua now anchors a process-stable monotonic origin via socket.gettime() at module load and emits monotonic_ms (delta in ms) alongside the existing os.time-based timestamp on every payload (death / scoreboard / play / powerup_vote). Server can compute (server_arrival - timestamp) vs delta-monotonic to detect/correct device clock skew without dropping the event. Took option (b) — keep both fields rather than drop client timestamps entirely."
+      symptom: |
+        Every payload uses os.time() * 1000 as the event timestamp. If the
+        device clock is wrong (no NTP sync yet, manual clock change,
+        timezone skew on emulators), the server stores nonsense times.
+        Per-run aggregation is unaffected (server adds its own arrival
+        time), but cross-run timeline analysis goes haywire.
+      fix_approach: |
+        Either (a) drop client timestamps and trust server arrival time,
+        or (b) include both client_ts and a session-relative monotonic_ms
+        from socket.gettime() so server can detect/correct skew.
+      tags: [telemetry, defensive]
+
+    - id: BUG-410
+      title: "weekly_cutoff cache only refreshes on game_over — stale within long sessions"
+      severity: low
+      effort: S
+      status: done
+      evidence: "telemetry.refresh_weekly_cutoff now de-dups against a 5-minute CUTOFF_COOLDOWN + in_flight latch so callers can fire liberally. force=true bypasses the cooling gate. Existing call sites work unchanged (first call always passes; subsequent ones within 5 min are no-ops)."
+      symptom: |
+        TEL-004 cache: refresh_weekly_cutoff fires after each game_over.
+        During a single long session (hour+), the cutoff drifts as other
+        players' scores arrive. The auto-upload gate uses an outdated
+        threshold — could over-upload (cutoff too low locally) or
+        under-upload (cutoff too high locally). Modest impact.
+      fix_approach: |
+        Refresh on a longer cadence too (e.g., every 5 minutes of real
+        time, or before each new run if last fetch > 5 min ago). Cheap:
+        one extra GET per cooling period.
+      tags: [telemetry, defensive]
+
+    - id: BUG-412
+      title: "Telemetry queue load+save on every send (BUG-408 follow-up perf)"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "telemetry.lua _queue_count in-memory cache: nil = unknown (forces one load on first call), integer = known count. queue_pop_one early-returns nil when _queue_count == 0; save_queue updates the cache. Steady-state with no failures: every send hits one int compare, zero disk I/O. Only when a failure has pushed something do subsequent drains pay load+save. Prior implementation did sys.load + (sometimes) sys.save on EVERY telemetry send (death + scoreboard + powerup_vote + play), which on a long session could measurably affect frame time."
+      symptom: |
+        Latent perf bug introduced by BUG-408's offline queue. queue_pop_one
+        called load_queue() (sys.load round-trip) and save_queue() on every
+        send() — even when the queue had been empty for the entire session.
+        The common case (online, healthy server) paid two disk I/O per
+        telemetry event for nothing.
+      root_cause: |
+        BUG-408 implementation favored simplicity (single source of truth = disk)
+        over a memory mirror. Acceptable as a first pass; the perf cost
+        showed up as soon as I re-read the code with audit eyes.
+      fix: |
+        In-memory _queue_count cache initialized to nil (unknown). First
+        queue_pop_one() loads to learn the count. Subsequent calls early-
+        return when _queue_count == 0. save_queue() updates the cache.
+        queue_push() goes through load_queue + save_queue so the cache
+        stays consistent. Net: the steady-state path is one int compare.
+      acceptance:
+        - "Empty-queue queue_pop_one is O(1), no disk I/O"
+        - "Push → next pop sees the new item (cache stays consistent)"
+        - "Cap-eviction (>50 entries) still works correctly"
+      tags: [telemetry, performance, defensive]
+
+    - id: BUG-411
+      title: "scoreboard last_score dedup is in-memory only — survives across launches incorrectly"
+      severity: low
+      effort: S
+      status: done
+      evidence: "telemetry.scoreboard now sys.save's best_score / best_time on every send (after the dedup check). Disk SAVE_PATH stays in sync with the in-memory mirror so the next launch's dedup baseline matches what was actually uploaded last."
+      symptom: |
+        telemetry.scoreboard reads last_score / last_time from SAVE_PATH at
+        module load — that's correct (persists across launches). But the
+        in-closure mirror updates on every send WITHOUT writing back to
+        SAVE_PATH. After a fresh app launch with a new best, the disk
+        copy is stale; the next session loads the OLD best as the dedup
+        baseline and may re-send yesterday's best as if it's new.
+      fix_approach: |
+        On every M.scoreboard send, also sys.save the new last_score /
+        last_time so the disk copy stays in sync with the in-memory copy.
+        Cheap: one save per scoreboard upload (rare event).
+      acceptance:
+        - "Disk SAVE_PATH always reflects the most recently uploaded best"
+      tags: [telemetry, state_consistency]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FAMILY 6: INPUT / TOUCH
+  # ═════════════════════════════════════════════════════════════════
+  # Bugs around touch event handling, GUI ↔ game input handoff, multi-touch.
+  input_touch:
+
+    - id: BUG-601
+      title: "Touch during pause-fade-in animation creates phantom click on game"
+      severity: low
+      effort: S
+      status: done
+      evidence: "hud.gui_script.on_input now returns true after handling the pause-button tap (line ~209), and returns true unconditionally while paused (line ~250). The same-frame tap can no longer fall through to player_movement and drift the player toward the pause button corner during the 150ms overlay fade-in."
+      symptom: |
+        Pause overlay fades in over 150ms. If user taps the screen during
+        the fade (e.g., they tapped pause, then tapped again before the
+        overlay fully covers the game area), the second tap reaches the
+        game world (touch input is acquired by player_movement until the
+        overlay GUI gates it). Result: an unintended player movement during
+        the pause transition.
+      fix_approach: |
+        Either: (a) acquire input focus on pause overlay BEFORE fade starts
+        (covers the gap), or (b) gate player input on state.paused at
+        on_input entry (already done — verify the timing window).
+      tags: [input, ux, defensive]
+
+    - id: BUG-602
+      title: "Multi-touch (two fingers) — only one tracked; behavior on second lift?"
+      severity: low
+      effort: S
+      status: done
+      evidence: "player_movement.script — added state.fingers (concurrent finger count) + state.reseed_next_move flag. on_finger_down: only the first finger seeds state.last_touch; subsequent presses set reseed_next_move so the next move skips the (stale) delta. on_finger_up: count down; only release tracking when fingers reach zero, otherwise mark reseed. on_finger_move: when reseed_next_move, set last_touch = current and skip the delta this frame. Resting a second finger and lifting the first no longer freezes the player — movement continues seamlessly with the remaining finger."
+      symptom: |
+        action.id distinguishes touch fingers, but state.last_touch tracks
+        only one. If user accidentally rests a second finger on the screen,
+        then lifts the FIRST finger, state.last_touch becomes nil and the
+        player stops. Confusing on devices with thumb-mode users sometimes
+        bracing a second finger.
+      fix_approach: "Track all active touches; pick the most-recent or the closest-to-player one. Defold's action_id distinguishes."
+      tags: [input, ux]
+
+    - id: BUG-603
+      title: "Game tap during game_over screen open — input focus race"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 184 — player_movement.die() now release_input_focus immediately (player_movement.script:834); restart() re-acquires (player_movement.script:905)"
+      symptom: |
+        Game-over screen shows after DEATH_BALLOON_DURATION. Between
+        balloon end and game_over.gui acquiring input focus, the game-area
+        retains focus. A finger lift in that window registers as a player
+        move. Visible only via the player sprite drifting after death.
+      fix_approach: "Release input focus from player_movement in die() instead of waiting for game_over to acquire. Mirror the pause pattern."
+      tags: [input, race, defensive]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FAMILY 7: GUI / RENDER
+  # ═════════════════════════════════════════════════════════════════
+  # Bugs in GUI-side rendering, animation stacking, font/layout assumptions.
+  gui_render:
+
+    - id: BUG-701
+      title: "render.tick_rings can grow unbounded if max_age=0 entry slips in"
+      severity: low
+      effort: S
+      status: done
+      evidence: "render.lua tick_rings: defaults nil/<=0 max_age to 0.1s and prints a one-shot warning naming the offending site. tick_radial_burst mirrors the same coercion."
+      symptom: |
+        render.tick_rings iterates self.kill_rings / spawn_rings and removes
+        entries when age >= max_age. If a caller pushes an entry with
+        max_age=0 (typo or uninitialized), age >= 0 fires immediately —
+        which is correct, just wasteful. But if max_age=nil, comparison
+        errors silently and the entry never gets removed.
+      fix_approach: "render.tick_rings: assert(max_age and max_age > 0). Or default to 0.1 with warning."
+      tags: [render, defensive]
+
+    - id: BUG-702
+      title: "gui.animate stacking on same node — turret tint warning + powerup flash"
+      severity: low
+      effort: S
+      status: wontfix
+      evidence: "Audit 2026-04-25: turret expiry warning is go.animate on the player SPRITE (not gui.animate on a GUI node) — different stacking model. The gui.animate sites in hud.gui_script + game_over.gui_script all target distinct nodes (overlay, kill_text, score_text, nickname_bg) with non-overlapping triggers. No concrete reproducer surfaced; reopen if a tint snap is observed."
+      symptom: |
+        Multiple gui.animate calls on the same property of the same node
+        either queue (PLAYBACK_LOOP_FORWARD) or replace (PLAYBACK_ONCE).
+        If turret's expiry-warning tint flash is animating tint AND a
+        powerup_collected fires its own tint burst, the second animation
+        cancels the first mid-fade. Player sees tint snap.
+      fix_approach: "Audit gui.animate call sites for tint property on the same nodes. Use PLAYBACK_ONCE_PINGPONG for warnings, cancel-and-set for bursts."
+      tags: [gui, render, defensive]
+
+    - id: BUG-703
+      title: "version_text node assumes 5-char width — '1.10.99' overflows"
+      severity: low
+      effort: S
+      status: done
+      evidence: "hud.gui version_text node is sized 160x30 (default font ~10px/char) — comfortably fits 8 chars (e.g., '10.99.99'). No clipping risk for any plausible version any time soon. Audit passed; no code change."
+      symptom: |
+        HUD version_text label is positioned bottom-left at fixed coords.
+        Current version 1.8.13 = 6 chars; 1.10.0 = 6; 10.0.0 = 6. Padding
+        looks fine today but a future 2-digit minor or major (e.g., 1.99.99)
+        could clip on narrow screens. Defensive sizing: use auto-width.
+      fix_approach: "gui.set_text already uses node width; verify the node's xanchor is LEFT and width allows growth. Probably already fine; audit."
+      tags: [gui, defensive, ux]
+
+    - id: BUG-704
+      title: "nudge_node hard-coded white return tween bleached btn_hard"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "log id 200, version 1.8.31 — game_over.gui_script nudge_node now captures rest_color = gui.get_color(n) at call time and animates the second tween back to that captured tint. celebrate_node intentionally left untouched (only called on score_text/best_text — both real-white text nodes)."
+      symptom: |
+        Visual glitch: HARD button stayed bleached white after a close-to-record
+        run triggered nudge_node. Subsequent nudges re-bleached (white → orange
+        → white) but the resting state was wrong forever after the first fire.
+      root_cause: |
+        nudge_node hard-coded the return tween to vmath.vector4(1,1,1,1) on
+        the assumption every nudged node had a white default. btn_hard rests
+        at the orange-red (0.85, 0.3, 0.05) so the second half of the tween
+        moved it to white and left it there. Same SOT-failure shape as
+        ARCH-016: the rest color was a fact about the NODE, but nudge_node
+        encoded a separate (wrong) copy.
+      fix: "Capture rest_color = gui.get_color(n) at call time; animate back to that captured tint instead of the hard-coded literal."
+      acceptance:
+        - "After a close-to-record game-over, btn_hard returns to its original orange-red"
+        - "Repeated game-overs do not bleach further"
+        - "Adding a new nudge_node call site does not require knowing the node's rest tint"
+      tags: [gui, render, state_consistency]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FAMILY 8: POWERUP CLEANUP COVERAGE
+  # ═════════════════════════════════════════════════════════════════
+  # Bugs from the recurring "new powerup ships, but its visuals leak" pattern.
+  # Each new powerup with spawner-side persistent visuals must register cleanup
+  # in BOTH the death-path (on_player_killed_by) AND restart-path (reset_state).
+  # Missing either site = stale GOs across runs. Fixed reactively for ironman
+  # (BUG-305), ward/homing/swarm (id 205); BUG-308 captures the systemic gap.
+  powerup_cleanup_coverage:
+
+    - id: BUG-308
+      title: "Powerup-cleanup death/restart coverage — codify single registration point"
+      severity: high
+      effort: M
+      status: open
+      reverted_in: "log id 220, version 1.8.52 — same HTML5 bundle root cause as BUG-309. powerup_registry.lua had identical risk profile (util module referenced only via transitive require from spawner.script). Inline death-path cleanup restored in spawner.on_player_killed_by. Reattempt blocked on BUG-309 gating + a reliable build verification step."
+      original_evidence_now_invalid: "main/scene/util/powerup_registry.lua created exporting CLEANUP_ON_DEATH + cleanup_on_death iterator. Replaced 4 inline if-branches with one call. ARCH-020 later extended to 7 rows including snipers/arty/ww."
+      symptom: |
+        Every time a new powerup with spawner-side visuals ships, two cleanup
+        sites must be touched: spawner.on_player_killed_by (so visuals drop
+        the moment the kill commits, before the death balloon) AND reset_state
+        (so visuals don't carry across restart). Forgetting either is the
+        same class of regression as BUG-305 (ironman, fixed in id 182) and
+        the ward/homing/swarm cleanup miss (id 205, version 1.8.36). The
+        pattern repeats because the registration is implicit — adding a
+        powerup means remembering to mirror the existing branches by hand.
+      root_cause: |
+        spawner.on_player_killed_by has an open-coded death-path block that
+        deactivates iron/ww/arty/snipers/ward/homing/swarm. apply_resettable_state
+        clears the registry tables, but per-handler deactivation hooks aren't
+        registered in any single place. New powerup author must (a) read the
+        full death-path branch, (b) read reset_state, (c) add their handler to
+        both — with no automated check that they did.
+      fix_approach: |
+        Single source of truth: a POWERUP_REGISTRY (in main/scene/util/powerups.lua
+        or similar) that lists each powerup's { handler_module, deactivate_fn,
+        is_active_field }. spawner.on_player_killed_by iterates the registry
+        in the death path; reset_state iterates the same registry. Adding a
+        new powerup = one row in the registry, no edits to dispatch sites.
+        Mirrors absorb_states.lua (BUG-002) and tackle.lua (ARCH-016) — same
+        shape, different domain. Aligns with v5 single_source_of_truth principle.
+      acceptance:
+        - "Adding a new spawner-side-visual powerup requires editing exactly one location"
+        - "Both death-path and restart-path iterate the registry; no per-powerup branches in spawner"
+        - "Existing 7+ registered powerups (ironman/ww/arty/snipers/ward/homing/swarm) behave identically before/after"
+        - "v5 yaml single_source_of_truth.where_truth_lives gains a new concrete reference"
+      tags: [powerup, state_consistency, spawner_lifecycle, SOT]
+
+    - id: BUG-310
+      title: "game_over.gui_script set_visible has its own inline pcall(gui.get_node)"
+      severity: medium
+      effort: S
+      status: open
+      reverted_in: "log id 220, version 1.8.52 — same root cause as BUG-309 revert. Reattempt gated on the BUG-309 reopen criteria."
+      original_evidence_now_invalid: "game_over.gui_script:67 set_visible iterator was a 4th inline copy of the try-node idiom (overlooked when BUG-309 routed poll_powerup / hud / leaderboard through gui_safe). Now imports gui_safe and calls try_node — same fragility surface as BUG-309."
+      symptom: |
+        Same shape as BUG-309 but in a fourth file. game_over.gui_script
+        set_visible() iterates NODE_IDS (built from poll.append_node_ids
+        like hud.gui_script's PAUSE_NODES), and called pcall(gui.get_node, id)
+        inline rather than going through the gui_safe.try_node SOT extracted
+        in BUG-309. The pcall protected against crashes but the duplicated
+        idiom defeated the SOT — a future change to gui_safe's behavior
+        wouldn't propagate here.
+      root_cause: "Missed during the BUG-309 sweep. Found via grep audit 2026-04-26."
+      fix: "Replace the inline pcall(gui.get_node, id) with gui_safe.try_node(id) — same single-home routing as the other three files."
+      acceptance:
+        - "main/scene/util/gui_safe.lua now imported in game_over.gui_script"
+        - "set_visible iterator calls gui_safe.try_node, not raw gui.get_node + pcall"
+        - "Adding a poll entry before the .gui art lands does not crash game_over set_visible"
+      tags: [gui, defensive, state_consistency, SOT]
+
+    - id: BUG-309
+      title: "Raw gui.get_node calls iterate poll node lists that may not exist"
+      severity: medium
+      effort: S
+      status: open
+      reverted_in: "log id 220, version 1.8.52 — HTML5 bundle did not surface main/scene/util/gui_safe.lua to the require resolver despite the .luac being compiled. Inline pcall restored in poll_powerup, hud.gui_script, leaderboard.lua, game_over.gui_script, prompt.gui_script. Reopen with reattempt blocked on confirming Defold HTML5 bundle behavior for util modules referenced only via transitive require. Test approach before retry: delete build/, full rebuild, verify gui_safe.luac is in game.arcd archive."
+      original_evidence_now_invalid: "main/scene/util/gui_safe.lua created exporting try_node (no prefix) + try_node_prefixed (template variant for leaderboard.lua's lb_panel/ prefix). Three prior inline copies replaced by imports: poll_powerup.lua, hud.gui_script, leaderboard.lua. Single home for the defensive idiom; adding a new poll entry before the .gui art lands no longer crashes any consumer."
+      symptom: |
+        id 207 traced the "pause UI not showing" regression to hud.gui_script
+        consumers (set_pause_ui, fade_in_tier) calling gui.get_node RAW on
+        ids supplied by poll_powerup.node_ids(). When the poll module added
+        ward/homing/swarm entries (id 204) before the matching .gui art
+        shipped (id 211), the raw lookups threw and aborted set_pause_ui
+        partway through — pause overlay rendered alpha-0. Worked around by
+        a local try_get_node helper in hud.gui_script, but the fragile
+        pattern still exists at every other site that walks an iterated id
+        list (game_over.gui_script, leaderboard.lua already has its own
+        try-node, poll_powerup.lua has its own).
+      root_cause: |
+        Defold gui.get_node throws on missing id. Defensive try-node wrapping
+        is implemented inline in three modules (poll_powerup.lua:91,
+        leaderboard.lua:60, hud.gui_script after id 207) — three copies of
+        the same idiom, inconsistent across sites. New consumers must
+        remember to wrap; nothing enforces it.
+      fix_approach: |
+        Extract `try_get_node(id)` to main/scene/util/gui_safe.lua exporting
+        a single helper. Have leaderboard.lua + poll_powerup.lua + hud.gui_script
+        + game_over.gui_script all import it. Code-review rule: no raw
+        gui.get_node on any iterated id list. Trivial extraction (one
+        function, four import sites); high regression-prevention value.
+      acceptance:
+        - "main/scene/util/gui_safe.lua exports try_get_node + try_set_text/color helpers as needed"
+        - "Three current copies replaced by imports of the shared helper"
+        - "Adding a new poll entry before the .gui art lands does NOT crash any consumer"
+      tags: [gui, defensive, state_consistency]
+
+    - id: BUG-311
+      title: "homing_handler pcall destructure pattern crashed on race-condition target death"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "log id 209, version 1.8.40 — homing_handler.lua:46-50 fixed. Project-wide grep `local _, X = pcall` confirmed homing was the only occurrence; no other crash sites lurking with the same pattern."
+      symptom: |
+        Latent crash in homing powerup activation. After M.activate's nearest_n
+        pre-picked the 5 target ids, the immediately-following center-angle
+        averaging loop re-read each target's position via pcall. If a target
+        died in that same frame (stagger-spawn race), pcall returned
+        (false, error_string) — the gate `if tpos then` was a STRING (truthy),
+        and the next line `tpos.x` crashed because strings have no .x.
+        Never observed in playtest because the race window is one frame and
+        nearest_n already filters dead enemies, but the crash path was real
+        and discoverable under load (heavy bullet-hell deaths during activate).
+      root_cause: |
+        homing_handler.lua used `local _, tpos = pcall(go.get_position, tid)`
+        followed by `if tpos then ...`. pcall's first return is the success
+        boolean; the second is the result on success OR the error message on
+        failure. Discarding the boolean with `_` and gating on the second
+        return treats the error message as a valid result. Same footgun
+        applies anywhere `local _, X = pcall(...)` is followed by an `if X`
+        check.
+      fix:
+        - "Bind the pcall success to a real name (`local ok, tpos = pcall(...)`) and gate on `ok`."
+        - "Added a 2-line WHY comment explaining the truthy-error-string trap so the next reader doesn't reintroduce it."
+      prevention: |
+        Code-review rule: never destructure pcall as `local _, X = pcall(...)`.
+        Always bind the success boolean to a named local. (Could be enforced
+        as a luacheck custom rule in the future.) Project-wide grep at fix
+        time confirmed homing was the only occurrence.
+      acceptance:
+        - "homing activation does not crash if a pre-picked target dies the same frame"
+        - "No other site in main/ uses the `local _, X = pcall` pattern"
+      tags: [powerup, defensive_programming, pcall, race_condition]
+
+    - id: BUG-312
+      title: "Telemetry retry queue may silent-drop after unbounded backoff (no DLQ, no counter)"
+      severity: medium
+      effort: S
+      status: open
+      surfaced_by: "LLM_BRAIN/architecture.yaml telemetry_and_server.retry_queue — documents the queue but no drop policy, no observability."
+      symptom: |
+        Player goes offline. Score event enqueues. Player stays offline (or
+        device killed before reconnect). On next session the queue may or may
+        not be reloaded (in-memory only per architecture.yaml). Even if
+        persisted, an event that fails N times silently disappears — there is
+        no dead-letter queue, no on-device counter the player can see, no
+        server-side report. Result: "leaderboard not updated" complaints we
+        can't distinguish from network failure vs queue drop vs server reject.
+      root_cause: |
+        telemetry.lua retry queue (BUG-411) implements enqueue + monotonic_ms
+        backoff but the architecture audit found no documented:
+          - max retry count or TTL after which the event is abandoned
+          - DLQ persisted to sys.save for next-session recovery
+          - counter exposed for "events queued / events sent / events dropped"
+        The fire-and-forget pattern is correct for low-value debug events but
+        wrong for scoreboard submissions where user-visible state depends on
+        delivery success.
+      fix_approach: |
+        1. Cap retries (e.g. 5 attempts) and route failures to a small DLQ
+           in sys.save (separate file from scores so a corrupt DLQ does not
+           bork the leaderboard cache).
+        2. Expose 3 counters via a debug overlay (toggle with key, hidden in
+           release): queue_depth, sent_total, dropped_total.
+        3. On every successful send, drain the DLQ first.
+        4. Distinguish 4xx (client-fault, do not retry) from 5xx/network
+           (retry-eligible) — current code likely retries everything.
+      acceptance:
+        - "Retry capped at N attempts with documented N"
+        - "Dropped events persisted to a DLQ file separate from scores"
+        - "Debug counter shows queue_depth + sent + dropped at runtime"
+        - "4xx responses skip retry; 5xx and network errors retry"
+      tags: [telemetry, reliability, observability, data_loss]
+
+    - id: BUG-313
+      title: "gui_safe enforcement is code-review only — pattern that produced BUG-309/310 will recur"
+      severity: medium
+      effort: S
+      status: done
+      evidence: "log id 226. scripts/check_gui_safe.sh shipped with baseline-snapshot model (boy-scout rule): 136 grandfathered raw gui.get_node sites in scripts/check_gui_safe.baseline; future additions fail unless added intentionally via --refresh-baseline. Catches the BUG-309/310 regression class going forward without forcing a 142-site rewrite. Phase 2 (luacheck custom rule) deferred until LINT-001 grows that capability."
+      surfaced_by: "LLM_BRAIN/architecture.yaml defold_patterns.gui_safety — names the rule but enforcement is implicit."
+      symptom: |
+        BUG-309 (hud), BUG-310 (game_over) were the same regression in
+        different files: a contributor wrote raw `gui.get_node(id)` against an
+        iterated id list and the missing-node throw aborted setup. Each was a
+        separate fix. Without automated enforcement, the next .gui_script that
+        iterates a poll/leaderboard/dynamic node list will repeat the failure.
+      root_cause: |
+        gui_safe.lua exists as the SOT (BUG-309). The rule "no raw
+        gui.get_node on iterated id lists" is documented in architecture.yaml
+        + recovered via grep audit twice. Nothing in the toolchain blocks a
+        new raw call site from landing.
+      fix_approach: |
+        Two-layer defense:
+        1. Grep fitness function: scripts/check_gui_safe.sh greps every
+           `*.gui_script` for `gui.get_node(` and excludes calls that are
+           preceded by `pcall(` or follow a known-safe pattern (single
+           static id constant). Warns on iteration.
+        2. luacheck custom rule (when LINT-001's .luacheckrc gains custom
+           rules support): flag `gui.get_node` outside gui_safe.lua.
+        Phase 1 scripts/check_gui_safe.sh ships now; phase 2 lands when
+        custom luacheck rules are wired (depends on LINT-001 evolution).
+      acceptance:
+        - "scripts/check_gui_safe.sh exits nonzero when a new raw gui.get_node lands on an iterated id list"
+        - "Pre-existing pre-fix sites are allowlisted (do not re-trip the check)"
+        - "Documented in pre-commit + architecture.yaml defold_patterns.gui_safety"
+      tags: [gui, defensive, fitness_function, regression_prevention]
+
+    - id: BUG-314
+      title: "pcall destructure footgun has no automated prevention — BUG-311 reintroduction risk"
+      severity: low
+      effort: S
+      status: done
+      evidence: "log id 226. scripts/check_pcall.sh shipped: greps main/ for `local _, X = pcall(...)` and exits nonzero on any match. Currently zero matches (BUG-311's homing fix verified). Trivial pre-commit + CI hook target."
+      surfaced_by: "LLM_BRAIN/architecture.yaml defold_patterns.pcall_destructure_footgun + BUG-311 prevention note ('Could be enforced as a luacheck custom rule in the future')."
+      symptom: |
+        BUG-311 fixed homing_handler's `local _, tpos = pcall(...)` followed
+        by `if tpos then ...` — the truthy-error-string trap. Project-wide
+        grep at fix time confirmed homing was the only occurrence, but the
+        next time anyone writes that pattern it will be a latent crash again.
+        The prevention rule lives only in BUG-311's body and architecture.yaml.
+      root_cause: |
+        Lua has no static checker for "pcall destructured to _, X then X
+        consumed as a value". luacheck does not flag this by default. The
+        rule is documented; nothing enforces it.
+      fix_approach: |
+        Grep fitness function: scripts/check_pcall.sh greps for
+        `local\s+_\s*,\s*\w+\s*=\s*pcall` across main/ and exits nonzero on
+        any match. Trivial to write, instant feedback, prevents reintroduction
+        without needing luacheck custom-rule infrastructure.
+      acceptance:
+        - "scripts/check_pcall.sh exits nonzero on any `local _, X = pcall(...)` pattern in main/"
+        - "Wired into pre-commit (HOOK-001) when that lands"
+        - "Cross-referenced from BUG-311 evidence + architecture.yaml"
+      tags: [defensive_programming, pcall, fitness_function, regression_prevention]
+
+    - id: BUG-114
+      title: "Turret bullets stall mid-flight when aimed left (default-direction race)"
+      severity: high
+      effort: S
+      status: done
+      evidence: "log id 238 (1.8.66) closed the wrong-direction first-frame race; user followed up: bullets STILL disappearing before the edge. Log id 243 (1.8.71) closes the geometric path — bullet.script now uses a SPAWN-RELATIVE offscreen check (|pos - spawn| > SCREEN_W or SCREEN_H) and DROPS the time-based BULLET_LIFETIME entirely. Spawn-relative is invariant under any consistent renderer translation, sidestepping the codebase's player [0, SCREEN] vs enemy [-SCREEN/2, +SCREEN/2] coord-system inconsistency that surfaced during the audit."
+      symptom: |
+        User report: "on turret powerup the bullets path is not always going
+        to outside screen, it stops in invisible wall". Asymmetric — most
+        frequent on left-aimed shots, very occasional on diagonals, basically
+        never on right-aimed. Visually a bullet leaves the player and stops
+        mid-air a short distance later, then disappears.
+      root_cause: |
+        Defold dispatches on_message AFTER update() in the same frame. The
+        bullet was created by player_movement.fire_bullet() with:
+          local id = factory.create(self.bullet_factory, spawn_pos)
+          msg.post(msg.url(nil, id, "bullet"), "set_direction", { dir = aim_dir })
+        On the next frame the bullet's update() ran FIRST with whatever its
+        init() had set as a default direction — (1, 0, 0), i.e. RIGHT — then
+        on_message processed the real aim_dir. At BULLET_SPEED 1100 px/s and
+        dt≈1/60s, the first frame drifted the bullet ~18 px right of its
+        spawn point before the real direction took over.
+
+        Why left specifically: the default RIGHT drift is opposite to the
+        player's aim. For a left-aimed shot the bullet starts 18 px to the
+        RIGHT of where it should be — close enough to clip the collision
+        sphere of any enemy clustered on the right side of the player
+        (enemy radius 16 + bullet radius 9 → ~25 px proximity collides).
+        The bullet then expires on a hit that has nothing to do with the
+        leftward trajectory the player aimed — looking exactly like an
+        "invisible wall" stopped it. Right-aimed shots: drift aligns with
+        intent. Up/down: drift is perpendicular and rarely close enough
+        to a flanking enemy to trigger a phantom hit.
+
+        Hidden because the symptom (collision-driven expire) is byte-for-byte
+        identical to a normal hit, just on the wrong side.
+      fix_approach: |
+        Mirror main/scene/powerup/homing_missile.script's "acquired" gate
+        — same pattern, same name, so the lesson generalizes:
+          init():
+            self.dir      = vmath.vector3(0, 0, 0)
+            self.acquired = false
+          update():
+            (lifetime check still runs)
+            if not self.acquired then return end   -- skip move + offscreen
+            (move + offscreen + fade as before)
+          on_message set_direction:
+            self.dir      = message.dir
+            self.acquired = true
+        One frame of "bullet renders at spawn_pos but doesn't translate"
+        is invisible to the player. One frame of "bullet drifts 18 px in
+        the wrong direction" was visible AND broke collision in the wrong
+        direction.
+      acceptance:
+        - "Activate turret. Drag finger left of player. Every bullet visibly travels from player to the left edge before disappearing — no mid-air halt."
+        - "Repeat for up / down / right — still works."
+        - "Adversarial case: position player so an enemy is ~25 px right of player. Aim LEFT. Pre-fix: ~80% of bullets expire on the right-side enemy. Post-fix: bullets travel left as aimed."
+        - "BULLET_LIFETIME unchanged (2.0s). Long-distance diagonal shots still expire on offscreen check, not on timer."
+      followups:
+        - "Document the acquired-gate pattern in architecture.yaml runtime_patterns next to handler_reacquire_pattern (id 237) — both are SOTs for projectile lifecycle hygiene."
+        - "Audit other factory.create + msg.post pairs for the same race: bt_bullet.script, swarm_bullet.script, cascade.script, sniper.script. Apply gate where the script reads any field set by the follow-up message before its first move."
+      tags: [defold_message_race, factory_create, projectile, turret, single_source_of_truth]
+
+  # ═════════════════════════════════════════════════════════════════
+  # ADDING NEW MILESTONES — template
+  # ═════════════════════════════════════════════════════════════════
+  template_for_new_bug: |
+    - id: BUG-XXX        # next free id in the family range
+      title: "<one-line summary>"
+      severity: critical|high|medium|low
+      effort: S|M|L
+      status: open
+      symptom: |
+        <what the user sees, ideally a reproducer>
+      root_cause: |
+        <which file:line, what invariant is violated>
+      fix_approach: |
+        <minimum change that resolves it; mention any coupled tunables>
+      acceptance:
+        - "<measurable check the fix landed>"
+      tags: [tag, tag]
+      # On completion: status: done; evidence: "log id N, version X.Y.Z"

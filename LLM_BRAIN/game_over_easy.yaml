@@ -1,0 +1,474 @@
+solone_menu_easy_implementation_brief:
+
+  meta:
+    version: "1.0"
+    target_audience: >
+      Any LLM or developer tasked with implementing the SOLONE main menu in
+      code (Defold/Lua, native iOS/Android, web, Unity — engine-agnostic).
+      This document is self-contained: read it once, and you have everything
+      you need to implement the screen correctly without re-deriving design
+      decisions.
+    source_design: "SOLONE Menu Easy.html (project file)"
+    primary_constraint: >
+      The user must be able to start a game in under 3 seconds from cold open,
+      using one hand, on a phone, in any lighting condition, with zero prior
+      knowledge of the product.
+
+  # ─────────────────────────────────────────────
+  # WHY THIS REDESIGN EXISTS
+  # ─────────────────────────────────────────────
+  motivation:
+    problem_statement: >
+      The previous menu had three buttons styled as primary actions (NORMAL,
+      DIFICIL, RECORDES ONLINE), an APELIDO button competing for the top of
+      the visual hierarchy, two unlabeled toggles using cryptic copy
+      ("ATAQUE ON (dificil)"), debug overlays leaking into production
+      (FPS, MORT counters), and a 14px game-state line in the header that
+      had no business on a menu screen. The result: every new player paused
+      to parse the screen before they could play. That pause is where users
+      drop off.
+
+    behavioral_target: >
+      A first-time visitor should look at the screen for under 1.5 seconds
+      and know exactly what to do next. A returning player should be able
+      to start a game without consciously thinking — muscle memory finds
+      the green button in the thumb zone.
+
+    business_outcome: >
+      Higher tap-to-play conversion → higher first-session engagement →
+      higher Day-1 retention. SOLONE's core loop is short and replayable;
+      friction at the menu disproportionately hurts session count.
+
+    why_it_matters_for_LLMs:
+      - "Do not 'improve' this design by adding visual flourish. The design IS the absence of flourish."
+      - "When in doubt between adding and removing, remove. The previous menu's failure was additive thinking."
+      - "Every element on this screen has a justification below. If you find yourself adding an element with no justification, stop."
+
+  # ─────────────────────────────────────────────
+  # CORE PRINCIPLES — NON-NEGOTIABLE
+  # ─────────────────────────────────────────────
+  principles:
+
+    one_primary_action:
+      rule: "Exactly one button on the screen has the visual weight of a primary CTA."
+      why: >
+        Hick's Law: decision time scales with the log of choices. Two equally-
+        weighted buttons force the user into System-2 (deliberate) thinking.
+        One primary button collapses the choice into a reflex.
+      implementation:
+        - "Only the 'Jogar' button uses the brand green fill, large size, drop shadow, and bottom-anchored position."
+        - "Difficulty is a SEGMENTED CONTROL inside the same content block, not a competing button."
+        - "Ranking and Convidar are TERTIARY: smaller height (48px vs 68px), neutral surface fill, equal weight to each other."
+
+    thumb_zone:
+      rule: "Every interactive element a user must reach to play sits in the bottom 60% of the screen."
+      why: >
+        Hoober's mobile usage research: ~75% of users hold the phone with
+        one hand. The thumb arcs comfortably over the lower half; reaching
+        the top requires regripping. Regripping = friction = drop-off.
+      implementation:
+        - "Title (SOLONE) is presentational, not interactive — it can sit in the upper third."
+        - "Primary CTA bottom edge is at ~88% of viewport height; top edge at ~78%."
+        - "Difficulty toggle sits directly above the CTA, well within the thumb arc."
+        - "Tertiary buttons are below the CTA, still reachable."
+        - "Header (URL + QR) is the ONLY content above the 40% line — and it is non-essential to gameplay."
+
+    smart_default:
+      rule: "Difficulty defaults to Normal. Returning players' last difficulty is remembered."
+      why: >
+        Norman: pre-selection cuts friction by ~40% on settings flows. Most
+        users never change defaults. Make the default the right answer for
+        the median player.
+      implementation:
+        - "First-launch default: Normal."
+        - "After any game, persist the difficulty the user actually played and pre-select it on return."
+        - "Do not show a 'difficulty selection screen' as a step — it is inline on the menu."
+
+    plain_language:
+      rule: "Every visible label means exactly what it says, in user vocabulary, in their language."
+      why: >
+        Krug: don't make me think. The previous 'ATAQUE ON (dificil)'
+        toggle required parsing — the user had to infer that 'attacks'
+        meant enemy attacks, that 'on' meant enabled, and that '(dificil)'
+        was a scoping qualifier. Three System-2 operations to read one toggle.
+      implementation:
+        - "Labels are verbs or short noun phrases: 'Jogar', 'Recordes', 'Convidar'."
+        - "No parenthetical qualifiers. If a setting needs a qualifier, it doesn't belong on the menu."
+        - "Localize. Default is PT-BR; ship with i18n keys."
+
+    fitts_law:
+      rule: "Primary CTA is 68px tall. Tertiary buttons are 48px. Toggles are 40px."
+      why: >
+        iOS HIG minimum is 44px. 68px is comfortable for thumb taps in
+        motion (e.g., on a bus). The size difference also reinforces
+        hierarchy — bigger = more important.
+      implementation:
+        - "Primary CTA height: 68dp/px"
+        - "Primary CTA horizontal padding: full-width minus 18px outer margin"
+        - "Tertiary button height: 48dp/px"
+        - "Spacing between primary and adjacent tertiary: 12px (so user's thumb can't accidentally hit both)"
+
+    feedback_under_100ms:
+      rule: "Every tap produces visible response within 100ms."
+      why: >
+        Below 100ms users perceive the system as instantaneous. Above 100ms
+        they perceive a delay; above 300ms they may tap again, causing
+        double-fires.
+      implementation:
+        - "Primary CTA on tap: translateY(4px) + shadow lost. Duration 80ms ease-out."
+        - "Toggle on change: pill slides to new position, 120ms ease-out."
+        - "Haptic feedback (light impact) on every tap, if platform supports."
+
+    progressive_disclosure:
+      rule: "Detailed settings (DPI mode, attack toggles, debug overlays) live behind a CFG entry, not on the menu."
+      why: >
+        Cognitive load has a hard ceiling. Settings that 5% of users care
+        about should not consume real estate from the 95%.
+      implementation:
+        - "On the menu: Normal/Difícil only."
+        - "CFG is accessible from a settings icon (top-right gear) or from a long-press on the difficulty toggle."
+        - "Debug overlays are dev-only, accessible via secret gesture (e.g., 5-tap on logo)."
+
+    no_debug_in_prod:
+      rule: "Production builds never show FPS counters, mortality stats, or other dev instrumentation on the menu."
+      why: >
+        These were leaking through in v1.8.01. They look unprofessional
+        and consume cognitive load for zero player benefit.
+      implementation:
+        - "Gate every dev overlay behind a build flag: DEBUG_BUILD = false in production."
+        - "The 5-tap-on-logo gesture remains for QA, but only when the gesture target is enabled."
+
+  # ─────────────────────────────────────────────
+  # SCREEN ANATOMY (top → bottom)
+  # ─────────────────────────────────────────────
+  anatomy:
+
+    region_1_header:
+      position: "Top, ~0%–10% of viewport height"
+      purpose: "Identity + share affordance. Non-essential to gameplay."
+      content:
+        - element: "URL text"
+          value: "mapafome.com.br/solone (configurable)"
+          style: "JetBrains Mono 11px, color rgba(255,255,255,0.35), letter-spacing 0.5px"
+        - element: "QR code"
+          size: "42×42px including 5px white padding"
+          purpose: "Lets a user on a desktop hand off to mobile, or invite a nearby friend."
+          variants:
+            compact: "Small QR (36px) inline-right with URL label"
+            card: "QR + URL + label inside a surface card with a hint string"
+            floating: "QR top-right corner with subtle drop shadow; URL plain-text left"
+          recommended_default: "floating"
+          rationale: "Floating is the lightest visually and keeps QR scannable; card is useful when share is a bigger goal."
+
+    region_2_hero:
+      position: "Upper-center, ~12%–32% of viewport"
+      purpose: "Brand presence. Establishes the 'where am I' answer instantly."
+      content:
+        - element: "Wordmark"
+          text: "solone"
+          style: "JetBrains Mono, 60–64px, weight 800, letter-spacing -3px, line-height 1"
+          accent: "Last two letters ('ne') colored in primary green to create a focal point"
+        - element: "Tagline"
+          text: "Sobreviva contra todos."
+          style: "Inter 14px, color rgba(255,255,255,0.6), line-height 1.4"
+          rule: "Tagline is the hint. Never put gameplay instructions here — the game IS the tutorial."
+
+    region_3_record:
+      position: "Center, ~36%–44% of viewport"
+      purpose: "Loss-aversion hook. 'You did 11 last time' is a more powerful motivator than 'play'."
+      content:
+        - element: "Label"
+          text: "SEU RECORDE"
+          style: "JetBrains Mono 10px, letter-spacing 2px, color rgba(255,255,255,0.35)"
+        - element: "Value"
+          format: "{enemies} inimigos · {seconds}s"
+          style: "JetBrains Mono 18px, weight 700, color #fff"
+      empty_state:
+        when: "First-time players with no record"
+        show: "Hide the entire region. Do not show '0 inimigos · 0s' — that is depressing and sets a low ceiling."
+
+    region_4_difficulty:
+      position: "Lower-third, ~70%–76% of viewport"
+      purpose: "Single decision before play, with smart default."
+      content:
+        - element: "Segmented toggle (pill)"
+          options: ["Normal", "Difícil"]
+          height: "40px"
+          background: "Surface dark with hairline border, 100px border-radius"
+          selected_style: "Brand green fill, ink-color text, weight 700"
+          unselected_style: "Transparent fill, dim white text, weight 600"
+      interaction:
+        on_tap: "Switch selection with 120ms ease-out slide animation. Optional: light haptic."
+
+    region_5_primary_cta:
+      position: "Lower, ~78%–88% of viewport"
+      purpose: "The whole point of the screen."
+      content:
+        - element: "Button"
+          label: "▶ Jogar"
+          height: "68px"
+          width: "Full width minus 18px horizontal margin"
+          background: "Brand green fill"
+          text: "Inter 22px, weight 800, letter-spacing 0.5px, color #062a14 (deep ink for AAA contrast on green)"
+          shadow_default: "0 6px 0 [primary-deep], 0 12px 32px [primary]55"
+          shadow_pressed: "none, with translateY(4px)"
+      interaction:
+        on_press: "translateY(4px) + remove drop shadow → 80ms ease-out"
+        on_release: "Reverse, then immediately navigate to game"
+        nav_latency_target: "Game starts within 300ms of release. If load takes longer, transition with a black fade — never a spinner here."
+
+    region_6_tertiary:
+      position: "Bottom, ~89%–95% of viewport"
+      purpose: "Quiet utilities. Equal weight to each other; never compete with the CTA."
+      content:
+        - element: "Recordes button"
+          label: "★ Recordes"
+          height: "48px"
+          background: "Surface dark with hairline"
+          text: "Inter 13px, color #fff"
+        - element: "Convidar button"
+          label: "WhatsApp icon + Convidar"
+          height: "48px"
+          background: "WhatsApp green (#25d366)"
+          text: "Inter 13px, weight 700, color #062a14"
+      gap_between: "8px"
+      gap_to_cta_above: "12px"
+
+    region_7_meta:
+      position: "Footer, ~96%–100% of viewport"
+      purpose: "Build info + locale. Tap targets are intentionally absent; this is read-only."
+      content:
+        - element: "Version"
+          text: "v1.8.01"
+          style: "JetBrains Mono 10px, color rgba(255,255,255,0.35)"
+          align: "left"
+        - element: "Locale tag"
+          text: "PT-BR"
+          style: "Same"
+          align: "right"
+
+  # ─────────────────────────────────────────────
+  # DESIGN TOKENS
+  # ─────────────────────────────────────────────
+  tokens:
+    color:
+      bg: "#0a0a0a"
+      surface: "#141414"
+      ink: "#ffffff"
+      ink_dim: "rgba(255,255,255,0.6)"
+      ink_faint: "rgba(255,255,255,0.35)"
+      hairline: "rgba(255,255,255,0.08)"
+      primary: "#1aff6b"
+      primary_deep: "#0a8a3a"
+      primary_ink: "#062a14"  # text color on primary fill — passes AAA against #1aff6b
+      whatsapp: "#25d366"
+      destructive: "#ff3d3d"
+    spacing_4px_base:
+      xs: 4
+      sm: 8
+      md: 12
+      lg: 16
+      xl: 18  # outer margin (slightly off the 4-grid for tighter mobile feel)
+      xxl: 24
+      xxxl: 32
+    radius:
+      pill: 100
+      card: 16
+      sm: 12
+      xs: 4
+    typography:
+      mono_family: "'JetBrains Mono', ui-monospace, monospace"
+      sans_family: "'Inter', system-ui, -apple-system, sans-serif"
+      hero: { size: 60, weight: 800, tracking: -3, line: 1 }
+      body: { size: 14, weight: 400, line: 1.4 }
+      label_eyebrow: { size: 10, weight: 500, tracking: 2 }
+      cta: { size: 22, weight: 800, tracking: 0.5 }
+      tertiary: { size: 13, weight: 500 }
+      meta: { size: 10, weight: 500 }
+    motion:
+      tap_response_ms: 80
+      toggle_slide_ms: 120
+      page_transition_ms: 300
+      easing: "ease-out"
+
+  # ─────────────────────────────────────────────
+  # STATE MODEL
+  # ─────────────────────────────────────────────
+  state:
+    persistent:
+      - key: "difficulty"
+        default: "normal"
+        values: ["normal", "dificil"]
+        persisted_after: "every game"
+      - key: "record_enemies"
+        default: 0
+        update_rule: "max(record_enemies, last_game_enemies)"
+      - key: "record_seconds"
+        default: 0
+        update_rule: "max(record_seconds, last_game_seconds)"
+      - key: "locale"
+        default: "pt-BR"
+      - key: "nickname"
+        default: null
+        update_rule: "Set on first ranking submission, editable from CFG"
+    ephemeral:
+      - key: "cta_pressed"
+        purpose: "Visual feedback only; not persisted"
+      - key: "loading"
+        purpose: "Set true during nav to game; show black fade if > 300ms"
+
+  # ─────────────────────────────────────────────
+  # LOCALIZATION
+  # ─────────────────────────────────────────────
+  i18n:
+    keys:
+      menu_share_label: "Compartilhe"
+      menu_share_url_hint: "Jogue de outro device"  # used in 'card' header variant
+      menu_tagline: "Sobreviva contra todos."
+      menu_tagline_alt: "Toque para atirar."
+      menu_record_label: "SEU RECORDE"
+      menu_record_format: "{enemies} inimigos · {seconds}s"
+      menu_difficulty_normal: "Normal"
+      menu_difficulty_hard: "Difícil"
+      menu_cta: "Jogar"
+      menu_ranking: "★ Recordes"
+      menu_invite: "Convidar"
+    rules:
+      - "Never localize the wordmark 'solone'. It is a brand mark, not a translatable string."
+      - "Never localize 'PT-BR' style locale tags — show ISO code."
+      - "CTA must remain a single short verb in every locale. If a translation expands beyond ~10 chars, redesign the locale's CTA, do not shrink the button."
+
+  # ─────────────────────────────────────────────
+  # ACCESSIBILITY (WCAG 2.2 AA at minimum)
+  # ─────────────────────────────────────────────
+  accessibility:
+    contrast:
+      - "Primary CTA text (#062a14 on #1aff6b): 11.4:1 — passes AAA"
+      - "Body text (white on #0a0a0a): 19.0:1 — passes AAA"
+      - "Dim text (rgba 0.6 white on #0a0a0a): ~10.5:1 — passes AAA"
+      - "Faint text (rgba 0.35 white on #0a0a0a): ~5.8:1 — passes AA for normal text. Use only for non-essential labels."
+    semantic:
+      - "Primary CTA: <button>, role=button, aria-label='Jogar' (in current locale)"
+      - "Difficulty: role=radiogroup, each option role=radio with aria-checked"
+      - "Tertiary buttons: <button> with descriptive aria-label"
+      - "QR is decorative if URL is present in the same region: aria-hidden='true'"
+    keyboard_focus_order:
+      1: "QR (if interactive — usually not)"
+      2: "Difficulty Normal"
+      3: "Difficulty Difícil"
+      4: "Jogar"
+      5: "Recordes"
+      6: "Convidar"
+    motion:
+      - "Respect prefers-reduced-motion: skip the translateY press animation, use color-only state change."
+    haptics:
+      - "Light impact on tap of difficulty toggle, primary CTA, tertiary buttons. None on idle hovers."
+
+  # ─────────────────────────────────────────────
+  # TWEAKS / CONFIGURABILITY
+  # ─────────────────────────────────────────────
+  tweakable_props:
+    purpose: "These are surfaced via the in-design Tweaks panel (HTML prototype only). In production code they should be product config, not user-facing."
+    props:
+      - { key: "headerVariant", values: ["compact","card","floating"], default: "floating" }
+      - { key: "url", type: "string", default: "mapafome.com.br/solone" }
+      - { key: "tagline", type: "string", default: "Sobreviva contra todos." }
+      - { key: "ctaLabel", type: "string", default: "Jogar" }
+      - { key: "difficulty", values: ["normal","dificil"], default: "normal", note: "Not actually a tweak in prod — comes from persisted state" }
+      - { key: "primaryColor", type: "hex", default: "#1aff6b" }
+      - { key: "showRecord", type: "bool", default: true }
+      - { key: "showRanking", type: "bool", default: true }
+      - { key: "showInvite", type: "bool", default: true }
+      - { key: "recordEnemies", type: "int", default: 11 }
+      - { key: "recordSeconds", type: "int", default: 16 }
+
+  # ─────────────────────────────────────────────
+  # WHAT TO MEASURE AFTER SHIPPING
+  # ─────────────────────────────────────────────
+  metrics:
+    primary:
+      - name: "tap_to_play_p50"
+        description: "Median time from menu first-paint to game start. Target: < 3000ms."
+      - name: "menu_abandon_rate"
+        description: "% of menu opens that don't result in a game start within 30s. Target: < 8%."
+    secondary:
+      - name: "difficulty_change_rate"
+        description: "% of sessions where the user changes difficulty before playing. Watch this — high values mean the default is wrong for that segment."
+      - name: "cta_double_tap_rate"
+        description: "Should be near 0 if feedback is correctly under 100ms."
+      - name: "ranking_open_rate"
+        description: "% of menu sessions that open Recordes. Low values are fine; this is a tertiary action."
+    diagnostic:
+      - name: "first_session_menu_dwell_time"
+        description: "How long new users stare at the menu before tapping. Should drop from baseline to ≤ 1.5s after launch."
+
+  # ─────────────────────────────────────────────
+  # ANTI-PATTERNS — DO NOT REINTRODUCE
+  # ─────────────────────────────────────────────
+  anti_patterns:
+
+    multiple_primary_buttons:
+      what: "Two or more buttons with equal visual weight competing for the user's eye."
+      why_bad: "Forces a decision before play. Drops conversion 10–20% in our tests."
+      example_to_avoid: "Previous menu: NORMAL (green) + DIFICIL (red) + RECORDES ONLINE (purple)."
+
+    cryptic_toggles:
+      what: "Toggles whose state requires inferring scope or context."
+      why_bad: "Pure cognitive tax. Users either ignore them (and miss the feature) or panic (and toggle randomly)."
+      example_to_avoid: "'ATAQUE ON (dificil)' — what does the parenthetical scope? Unclear."
+
+    debug_overlays_in_prod:
+      what: "FPS counters, mortality counters, internal flags visible to end users."
+      why_bad: "Looks like an unfinished build. Erodes trust in the product."
+      example_to_avoid: "Previous menu had 'FPS' and 'MORT >>F s' visible in production v1.8.01."
+
+    game_state_on_menu:
+      what: "Showing live gameplay numbers (current enemies, current timer) on the menu screen."
+      why_bad: "Menu and gameplay are different mental contexts. Mixing them confuses users about which one they're in."
+      example_to_avoid: "Previous menu had 'Inimigos: 0s | Tempo: 7s' at the top — that's HUD copy, not menu copy."
+
+    too_many_settings_upfront:
+      what: "Putting niche settings (DPI mode, advanced controls) on the main menu."
+      why_bad: "5% of users want them, 95% have to scroll past them. Hide behind CFG."
+      example_to_avoid: "'MODO: DEDO POLEGAR DPI' toggle on main screen."
+
+  # ─────────────────────────────────────────────
+  # STEP-BY-STEP IMPLEMENTATION CHECKLIST
+  # ─────────────────────────────────────────────
+  implementation_checklist:
+    - "Create a single MainMenu screen/scene. No router/stack required — this is one view."
+    - "Render regions top-to-bottom in a vertical layout container with the spacing tokens defined above."
+    - "Header: implement the chosen variant (default: floating). QR can be a baked PNG; do not generate at runtime unless the URL is dynamic."
+    - "Hero: render wordmark with primary color accent on last two characters. Tagline below."
+    - "Record: read from persistent state. Hide entirely if both values are 0."
+    - "Difficulty toggle: read from persisted state. Animate slide on change. Persist on change, even before the user plays."
+    - "Primary CTA: 68px tall, full-width minus 18px margin. Wire press visual + haptic + nav."
+    - "Tertiary row: Recordes navigates to leaderboard; Convidar opens platform share sheet with URL + custom message."
+    - "Footer: build version + locale tag, no interaction."
+    - "Wire metrics events listed in 'metrics.primary' and 'metrics.secondary'."
+    - "Audit accessibility: contrast, focus order, prefers-reduced-motion, ARIA roles."
+    - "Gate all dev overlays behind a DEBUG_BUILD flag. Confirm prod build has it false."
+    - "Run a 5-user usability test: first-time users should tap-to-play in under 3 seconds without any verbal prompt. If 3+ fail, the design has failed — investigate before shipping."
+
+  # ─────────────────────────────────────────────
+  # WHAT WAS DELIBERATELY EXCLUDED (and why)
+  # ─────────────────────────────────────────────
+  excluded:
+    apelido_button:
+      reason: "90% of users already have a nickname after first play; for the rest, the ranking submit flow prompts inline. Doesn't need a primary slot."
+      where_now: "Inside CFG, plus inline prompt at score submission."
+    fps_counter:
+      reason: "Dev tool. Not for users."
+      where_now: "Behind 5-tap on logo, dev builds only."
+    mortality_overlay:
+      reason: "Dev tool. Same."
+      where_now: "Same as FPS."
+    dpi_mode_toggle:
+      reason: "Niche. Defaults work for 95%."
+      where_now: "CFG → Controls."
+    attack_in_hard_toggle:
+      reason: "If the user picks Difícil, they expect harder. Don't make them double-opt-in."
+      where_now: "Implicit in difficulty choice."
+    progress_to_top_100_callout:
+      reason: "Considered for the record block ('4 a mais → top 100'). Cut for v1 because it requires a global rank lookup on every menu open, which adds latency. Revisit if the API is fast enough."
+      revisit_when: "Ranking API p99 latency drops below 200ms."

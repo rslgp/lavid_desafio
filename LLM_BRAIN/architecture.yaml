@@ -1,0 +1,627 @@
+architecture:
+  meta:
+    name: SOLONE
+    purpose: >
+      Single-file structured map of the project for any LLM that needs to
+      understand or modify it cold. UML-equivalent in Mermaid + structured
+      data because Defold is component-based, not class-based — class
+      diagrams do not fit; module-and-message diagrams do.
+    format_choice: |
+      Sole format. The earlier sibling architecture.md was retired (DOC-002
+      wontfix, log id 226 / 228) — yaml is the SOT for architecture docs.
+      Mermaid blocks survive as multi-line strings and render anywhere they
+      are pasted (markdown viewer, mermaid.live). Read this file when an LLM
+      needs to grep structured fields (all SOTs, all hot paths, all conventions).
+    read_order:
+      - quick_reference
+      - module_map
+      - hot_path_sequences
+      - sot_registry
+    last_updated: "2026-04-27 (log id 231)"
+
+  # ─────────────────────────────────────────────────────────────
+  # 0. QUICK REFERENCE — memorize this
+  # ─────────────────────────────────────────────────────────────
+  quick_reference:
+    when_you_need_to:
+      add_a_powerup:        "LLM_BRAIN/powerup_brainstorm.yaml (designs), then mirror an existing *_handler.lua"
+      tune_a_balance_value: "balance.yaml first, code second (drift check: scripts/check_balance_sync.sh)"
+      bump_version:         "bash scripts/bump_version.sh patch (NOT manual edits)"
+      find_state_owner:     "see sot_registry section below"
+      debug_powerup_via_key: "spawner.script KEY_TO_POWERUP table"
+      log_a_change:         "log_refactor_llm_claude.yaml — Read offset 1 limit 1, then tail 30. NEVER read full file."
+      open_close_milestone: "LLM_BRAIN/{bugfix,refactor}_milestones.yaml"
+      read_v5_principles:   "LLM_BRAIN/v5_0_compact_software_engineer_principles.yaml"
+      read_ui_ux_principles: "LLM_BRAIN/v3_ui_ux.yaml"
+
+    defold_gotchas_every_llm_must_remember:
+      - "msg.post is async — message arrives next frame, never same frame"
+      - "msg.post drops fields whose value is 0 or false — use sentinel or wrap in subtable"
+      - "gui.get_node throws on missing id — wrap iterated id lookups in pcall (was gui_safe.try_node, reverted id 220)"
+      - "pcall returns (ok, val_or_err) — never destructure as `local _, x = pcall(...)` (BUG-311)"
+      - "factory.create returns an id; track it in a table (per-powerup *_active fields + per-tracker tables)"
+      - "Lua 5.1 — no goto/continue, no \\xHH escapes"
+      - "HTML5 bundle omits util-only modules referenced only via transitive require — reverted ARCH-018/019/020 + BUG-308/309/310 in id 220. Verify build/.../game.arcd contains your new util .luac before relying on it"
+
+  # ─────────────────────────────────────────────────────────────
+  # 1. PROJECT OVERVIEW
+  # ─────────────────────────────────────────────────────────────
+  project_overview:
+    name: SOLONE
+    tagline: solo-survival mobile arcade game
+    engine: Defold (Lua 5.1, kinematic 2D, msg.post-driven)
+    platforms: [iOS, Android, HTML5]
+    platform_forks: none (single codebase)
+    loop: player dodges enemies in an arena; collects powerup pickups; dies; submits score
+    server:
+      endpoint: charles.pzrank.com
+      protocol: HTTP POST
+      mode: fire-and-forget + retry queue (BUG-411)
+    codebase_audit_2026_04_25:
+      total_loc: 8160
+      source_files: 38
+      god_objects:
+        - { file: spawner.script, loc: 1112, milestone: SPAWN-011 }
+        - { file: enemy.script,   loc: 1073, milestone: ENEMY-012 }
+      gating_milestone: TEST-001 (must land before god-object decomposition is safe)
+
+  # ─────────────────────────────────────────────────────────────
+  # 2. MODULE MAP — filesystem to responsibility
+  # ─────────────────────────────────────────────────────────────
+  module_map:
+    main_scene:
+      arena:
+        spawner.script: "GOD: phase progression, enemy spawn, powerup pool, dispatch table"
+        bomb.script:    "bomb + arty-bomb GO behavior"
+        bomb.go:        "collision shape + sprite"
+
+      enemy:
+        enemy.script: "GOD: 9 strategies, tackle, dodge, hit-confirm, thermal accel, separate"
+        enemy.go:     "collision + sprite"
+
+      player:
+        player_movement.script: "touch input + movement physics + 8+ tick_<powerup> functions"
+        player.go:              "collision + sprite + child factories"
+
+      powerup:
+        powerup.script:  "base pickup behavior (set_type, hover anim, collect)"
+        handlers_pattern: "main/scene/powerup/<name>_handler.lua — SRP per powerup: M.activate / M.tick / M.deactivate (see powerup_architecture section)"
+        ephemeral_gos:   "*.go / *.script — bullets, drones, orbs, missiles spawned by handlers"
+
+      ui:
+        hud.gui:               "in-game scene tree"
+        hud.gui_script:        "in-game backing script — timer, kill count, pause overlay"
+        game_over.gui:         "death scene tree"
+        game_over.gui_script:  "death-screen backing — leaderboard, restart, scoreboard submit"
+        leaderboard.gui:       "template — embedded in game_over via TYPE_TEMPLATE"
+
+      util:
+        # Pure helpers
+        geometry.lua:   "nearest_enemy, dist_point_to_segment, slot_angle, EPS_VEC, ..."
+        render.lua:     "circle, arc, ring/burst — drawing primitives"
+        strategies.lua: "enemy strategy id constants (CHASE, PREDICT, FLANK, ...)"
+        # SOTs (single-source-of-truth modules)
+        absorb_states.lua:    "SOT: REVIVE_STATES + LETHAL_TO_ENEMY_STATES (BUG-002)"
+        grace.lua:            "SOT: grace-mode invuln state machine"
+        tackle.lua:           "SOT: TACKLE_RANGE + tackle math (ARCH-016)"
+        powerup_registry.lua: "SOT: cleanup table (BUG-308 / ARCH-019)"
+        gui_safe.lua:         "try_node defensive wrapper for iterated id lists (BUG-309)"
+        version.lua:          "SOT: { major, minor, patch }"
+        # Persistent state
+        poll_powerup.lua: "favorite-powerup poll (in-game survey UI)"
+        nickname.lua:     "save-file nickname"
+        settings.lua:     "save-file settings (thumb_mode, etc.)"
+        lang.lua:         "i18n strings + save-file language"
+        # External
+        leaderboard.lua:      "leaderboard fetch + render"
+        install_options.lua:  "platform-specific install/share intents"
+        whatsapp_share.lua:   "share intent"
+        # Subdirs
+        network:
+          telemetry.lua: "HTTP POST + retry queue + monotonic_ms"
+          session.lua:   "A/B bucket assignment, session_run id"
+        kill:     "kill-feed render"
+        prompt:   "text input prompts"
+        keyboard: "virtual keyboard"
+        fps:      "FPS sampling for adaptive cap"
+        # Effects
+        balloon.script:      "damage/death balloon emoji"
+        emoji_balloon.lua:   "balloon spawn helper"
+
+      p2p:
+        note: "peer-to-peer experiments — out of scope"
+
+    llm_brain:
+      directory_purpose: "documentation + teaching corpora (read by every Claude session)"
+      files:
+        architecture.yaml:  "← THIS FILE (UML-equivalent module + SOT + hot-path map)"
+        v5_0_compact_software_engineer_principles.yaml: "coding principles (auth source)"
+        v3_ui_ux.yaml:                  "UI/UX principles (auth source)"
+        balance_llm_teaching.yaml:      "balance change workflow + change_pattern docs"
+        powerup_brainstorm.yaml:        "powerup design backlog (tier S → C)"
+        bugfix_milestones.yaml:         "BUG-XXX catalog (open/done/wontfix)"
+        refactor_milestones.yaml:       "ARCH/SPAWN/ENEMY/PLAYER/HANDLER milestones"
+        decision_engine.yaml:           "design tradeoff catalog"
+        software_engineer_*.yaml:       "principle decks (older)"
+
+    project_root:
+      balance.yaml:                 "SOT for every numeric tunable (drift-checked vs code)"
+      log_refactor_llm_claude.yaml: "append-only change log (id, date, type, scope, why, bump)"
+      .luacheckrc:                  "LINT-001 — silences Defold global warnings"
+      .claude:                      "claude-specific config (settings, hooks, skills)"
+
+    scripts:
+      bump_version.sh:        "version + cover bake + memory in one call"
+      check_file_loc.sh:      "ARCH-013 fitness function (≤500 / ≤1000 LOC)"
+      check_function_loc.sh:  "ARCH-015 fitness function (≤65 / ≤100 LOC)"
+      check_balance_sync.sh:  "BAL-001 fitness function (balance.yaml ↔ code drift)"
+
+  # ─────────────────────────────────────────────────────────────
+  # 3. COMPONENT DIAGRAM — subsystem coupling (Mermaid)
+  # ─────────────────────────────────────────────────────────────
+  component_diagram:
+    notation:
+      boxes:    "scripts/modules"
+      arrows:   "direct calls or msg.post channels"
+      bidirect: "<--> = bidirectional message exchange"
+      read:     "-->|read| = consumer of a SOT (no writes back)"
+      god_objects_callout: "SP, EN, PM sit at the centre — SPAWN-011 / ENEMY-012 / PLAYER-008 plan their decomposition"
+    mermaid: |
+      graph LR
+          subgraph Input
+              Touch[touch / keyboard]
+          end
+
+          subgraph GameLoop
+              PM[player_movement.script]
+              SP[spawner.script]
+              EN[enemy.script x N instances]
+              PUP[powerup.script x M instances]
+          end
+
+          subgraph PowerupHandlers["Powerup Handlers (SRP per powerup)"]
+              H1[ironman_handler]
+              H2[laser_handler]
+              H3[cascade_handler]
+              H4[blackhole_handler]
+              H5[ward / homing / swarm / grace]
+              Hetc["...13 handlers total"]
+          end
+
+          subgraph SOTs["Single-Source-of-Truth modules"]
+              AS[absorb_states.lua]
+              GR[grace.lua]
+              TK[tackle.lua]
+              PR[powerup_registry.lua]
+              GE[geometry.lua]
+              RE[render.lua]
+              VR[version.lua]
+          end
+
+          subgraph UI
+              HUD[hud.gui_script]
+              GO[game_over.gui_script]
+          end
+
+          subgraph Network
+              TEL[telemetry.lua]
+              SES[session.lua]
+              LB[leaderboard.lua]
+          end
+
+          subgraph Persistence
+              SAVE[(sys.save scores)]
+              BAL[balance.yaml]
+          end
+
+          Touch --> PM
+          Touch --> HUD
+          PM <-->|msg| SP
+          PM <-->|msg| EN
+          PM <-->|msg| PUP
+          SP -->|tick + dispatch| H1
+          SP -->|tick + dispatch| H2
+          SP -->|tick + dispatch| H3
+          SP -->|tick + dispatch| H4
+          SP -->|tick + dispatch| H5
+          SP -->|tick + dispatch| Hetc
+          SP -->|on death iterates| PR
+          H1 & H2 & H3 & H4 & H5 -->|read| AS
+          H5 -->|read/write| GR
+          EN -->|read| TK
+          EN & H1 & H2 & H3 & H4 & H5 -->|use| GE
+          H4 -->|use| RE
+          HUD --> VR
+          PM -->|player_died| SP
+          SP -->|run_meta| GO
+          GO --> TEL
+          GO --> LB
+          PM --> SES
+          TEL --> SAVE
+          HUD --> SAVE
+          GO --> SAVE
+
+  # ─────────────────────────────────────────────────────────────
+  # 4. POWERUP ARCHITECTURE
+  # ─────────────────────────────────────────────────────────────
+  powerup_architecture:
+    convention_summary: "Every player-activated ability follows the same convention. New powerups copy this shape exactly."
+
+    handler_signature:
+      example_lua: |
+        local M = {}
+
+        -- Constants up top (no magic literals in body)
+        local FOO_DURATION = 5.0
+
+        function M.activate(self) end          -- called when player collects pickup
+        function M.tick(self, dt) end          -- called every frame from spawner.update
+        function M.deactivate(self) end        -- called on expiry, restart, death cleanup
+        function M.on_<message>(self, msg) end -- optional message handlers (homing_hit, etc.)
+
+        return M
+      self_contract: "self is the spawner's self table (handler is invoked from spawner.update)."
+      state_namespace: "self.<powerup>_* fields (e.g. self.ward_active, self.ward_orbs)"
+
+    lifecycle_sequence_mermaid: |
+      sequenceDiagram
+          participant Player
+          participant PUP as powerup.script (pickup GO)
+          participant SP as spawner.script
+          participant H as <name>_handler.lua
+          participant Reg as powerup_registry
+
+          Note over SP: spawner spawns pickup GO via factory.create
+          Player->>PUP: collision
+          PUP->>SP: msg.post("collected_powerup", { kind })
+          SP->>H: M.activate(self)
+          H-->>SP: sets self.<name>_active = true
+
+          loop every frame
+              SP->>H: M.tick(self, dt)
+              H-->>H: update self.<name>_* fields
+              H-->>H: msg.post to spawned bullets/drones/orbs
+          end
+
+          alt powerup expires (timer)
+              H->>H: M.deactivate(self)
+          else player dies
+              SP->>Reg: cleanup_on_death(self)
+              Reg->>H: M.deactivate(self)
+          else restart
+              SP->>SP: apply_resettable_state(self)
+              Note over SP: clears self.<name>_* fields
+          end
+
+    registration_sites:
+      shotgun_surgery_warning: "9 sites must change to add a powerup. Tracked in SPAWN-011 — decomposition will collapse most into a single registry row."
+      sites:
+        - { site: "main/scene/powerup/<name>_handler.lua",    add: "new handler module" }
+        - { site: "spawner.script requires (top)",            add: "local <name> = require(\"main.scene.powerup.<name>_handler\")" }
+        - { site: "spawner.script POWERUP_POOL",              add: "row with kind = hash(\"<name>\"), weight = N" }
+        - { site: "spawner.script update() tick list",        add: "<name>.tick(self, dt)" }
+        - { site: "spawner.script KEY_TO_POWERUP (debug)",    add: "[hash(\"key_X\")] = hash(\"<name>\")" }
+        - { site: "powerup_registry.lua CLEANUP_ON_DEATH",    add: "{ handler = <name>, active_field = \"<name>_active\" }" }
+        - { site: "apply_resettable_state",                   add: "self.<name>_active = false (and any other fields)" }
+        - { site: "balance.yaml powerup_weights section",     add: "new entry for the weight" }
+        - { site: "LLM_BRAIN/powerup_brainstorm.yaml",        add: "mark as shipped" }
+
+    active_powerups_2026_04_26:
+      core:    [{ names: [flame, ice, squeegee], visual: "trail/freeze/sweep", note: "original 3" }]
+      tier_a:
+        - { names: [turret, sniper, laser],   visual: "ranged",   note: "voted top" }
+        - { names: [ironman, blackhole],      visual: "melee/AoE", note: "voted top" }
+      tier_b:  [{ names: [bomb, artillery, ghost, cascade], visual: "varied", note: "mid-pool" }]
+      tier_c:  [{ names: [berserker, wild_west], visual: "melee/cone", note: "low votes, trimmed weights" }]
+      special:
+        - { names: [bullet_time], visual: "global slow", note: "A/B bucket" }
+        - { names: [grace],       visual: "auto-rescue on death", note: "NOT in pool — triggered by player_killed_by" }
+      tier_s_new_2026_04_25: [{ names: [ward, homing, swarm], visual: "orb/missile/drone", note: "shipped in id 196..205" }]
+      sub_components:        [{ names: [turret_shield],       visual: "shield bubble",      note: "sub-component of turret" }]
+
+    runtime_patterns:
+      handler_reacquire_pattern:
+        purpose: >
+          For multi-projectile powerups whose ephemeral entities (missiles,
+          orbs, drones) need to retarget mid-flight when their assigned
+          enemy dies — without overlapping kills onto the same body.
+          Originated in homing_handler (log id 231); generalized so a future
+          consumer can adopt without re-deriving.
+        four_moving_parts:
+          per_spawn_target_tracking: |
+            self.<powerup>_<entities>[tostring(id)] = { id, target } —
+            handler stores each ephemeral entity's current quarry, not just its id.
+          killed_set: |
+            self.<powerup>_killed[tostring(enemy_id)] = true — populated by
+            on_<powerup>_hit BEFORE the kill message resolves on the enemy
+            side. Reacquire excludes anything in this set so entities never
+            chase a corpse.
+          exclusion_builder: |
+            local helper that combines killed UNION other-live-entity targets
+            (excluding the calling entity), passed to
+            geometry.nearest_enemy_excluding for the next pick.
+          reacquire_helper_called_from_tick: |
+            M.reacquire_dead_targets(self) walks live entities each tick.
+            For each entity whose target is dead OR in killed_set, picks
+            the nearest unassigned live enemy. Posts set_<powerup>_target
+            WITHOUT initial_dir so the entity keeps current velocity (turn-rate
+            lerp curves it smoothly toward the new target — no visual snap).
+        canonical_consumer:
+          file: main/scene/powerup/homing_handler.lua
+          milestone_log: "log id 231"
+          uses_geometry: "geometry.nearest_enemy_excluding (HANDLER-002, log id 217)"
+        applicability_audit_2026_04_27:
+          cascade:
+            decision: skip
+            reason: "single-cluster fire-and-forget; no per-bullet target. Reacquire concept does not apply."
+          swarm_bullets:
+            decision: skip_for_now
+            reason: "Drone bullets fire at nearest-at-fire-time and live ~0.5s. Reacquire window is narrow; visual win unclear. Re-evaluate if playtest data shows wasted shots."
+          artillery_shells:
+            decision: skip
+            reason: "Pre-aimed at fixed positions chosen at launch. No reacquire concept (the position is the target, not an enemy)."
+          bullet_time_bullets:
+            decision: skip
+            reason: "Player-aimed; no homing semantic. Out of scope."
+          ward_orbs:
+            decision: skip
+            reason: "Orbs are bound to player position, not to enemies. They absorb on collision, not pursuit. No reacquire concept."
+        when_to_extract_to_util:
+          rule_of_three: "1 consumer today (homing). When a 2nd consumer adopts (e.g. swarm_bullets if playtest data warrants), promote build_target_exclusion + reacquire_dead_targets to a shared util/handler_reacquire.lua module. Until then the doc is the load-bearing artifact."
+
+  # ─────────────────────────────────────────────────────────────
+  # 5. SOT REGISTRY — facts → home → consumers → drift-check
+  # ─────────────────────────────────────────────────────────────
+  sot_registry:
+    invariant: "Each fact has one home. Drift between sites is the #1 historical bug source (BUG-001..BUG-309). Audit before adding a new field anywhere."
+    entries:
+      - fact: "Powerup invuln-revive states (ghost_active, ww_active, grace_active)"
+        home: "util/absorb_states.lua REVIVE_STATES"
+        consumers: ["spawner death-path", "enemy hit logic"]
+        drift_check: "ARCH-016 done"
+      - fact: "Berserker lethal-to-enemy state"
+        home: "util/absorb_states.lua LETHAL_TO_ENEMY_STATES"
+        consumers: ["enemy collision"]
+        drift_check: "ARCH-016 done"
+      - fact: "Tackle range + math"
+        home: "util/tackle.lua"
+        consumers: ["enemy.script", "ward_handler (explosion AoE)", "spawner"]
+        drift_check: "ARCH-016 done"
+      - fact: "Grace mode invuln state"
+        home: "util/grace.lua"
+        consumers: ["spawner", "player_movement", "grace_handler"]
+        drift_check: "log id 182"
+      - fact: "Powerup death-cleanup list"
+        home: "spawner.on_player_killed_by inline branches (per-powerup deactivate calls)"
+        consumers: ["spawner only"]
+        drift_check: "BUG-308 / ARCH-019 reverted in id 220 — util/powerup_registry.lua did not survive Defold HTML5 bundling. Re-attempt blocked on confirming a reliable bundle path for util-only modules."
+      - fact: "Game version { major, minor, patch }"
+        home: "util/version.lua"
+        consumers: ["hud", "session.lua", "splash overlay"]
+        drift_check: "bump via bump_version.sh"
+      - fact: "Display W/H"
+        home: "game.project (read via sys.get_config('display.width/height'))"
+        consumers: ["every script"]
+        drift_check: "engine-level SOT"
+      - fact: "Numeric tunables (speeds, durations, weights)"
+        home: "balance.yaml"
+        consumers: ["mirrored into code constants"]
+        drift_check: "scripts/check_balance_sync.sh"
+      - fact: "Enemy strategy IDs (CHASE=0, PREDICT=1, ...)"
+        home: "util/strategies.lua"
+        consumers: ["spawner", "enemy"]
+        drift_check: "ARCH-011 partial"
+      - fact: "HUD/game_over save schema"
+        home: "sys.save('mobilegame', 'scores')"
+        consumers: ["nickname", "settings", "leaderboard", "lang", "best_score"]
+        drift_check: "ARCH-007 open"
+      - fact: "GUI defensive node lookup"
+        home: "inline `pcall(gui.get_node, id)` per consumer (was util/gui_safe.lua try_node — reverted)"
+        consumers: ["hud", "game_over", "leaderboard", "poll_powerup"]
+        drift_check: "BUG-309 / BUG-310 reverted in id 220 (HTML5 bundle bug). BUG-313 ships scripts/check_gui_safe.sh baseline-snapshot fitness function — catches NEW raw gui.get_node sites without forcing a 142-site rewrite. Reopen util extraction when bundle path is confirmed."
+      - fact: "2D math primitives (nearest_enemy, dist_point_to_segment, slot_angle, EPS_VEC)"
+        home: "util/geometry.lua"
+        consumers: ["every powerup handler", "enemy", "spawner"]
+        drift_check: "ARCH-003 done"
+      - fact: "Drawing primitives (circle, arc, ring)"
+        home: "util/render.lua"
+        consumers: ["bomb", "blackhole", "every visual handler"]
+        drift_check: "RENDER-001 done"
+      - fact: "Powerup identity colors (pickup burst, HUD bar fill, in-effect tint)"
+        home: "main/scene/util/powerup_palette.lua — M.BURST_COLORS table + M.color(key, alpha?) helper (id 235)"
+        consumers: ["player_movement.script on_powerup_collected (radial burst)", "player_movement.script tick_powerup_bar via TIMER_REGISTRY color_key", "12 player_movement.script activate_<name> tints (id 235 routed all through palette.color)"]
+        drift_check: "id 232 repalette closed color_collision; id 233 closed burst-vs-tint coherence gap; id 235 made the SOT structural — activator tints now READ from palette instead of restating RGB, so a future repalette cannot re-open the gap. Audit on add: 1 row in palette + 1 row in TIMER_REGISTRY (if timed). Recommended next: scripts/check_palette_consistency.sh grep gate (deferred per id 235 not_done — promote on next drift)."
+      - fact: "Active-powerup HUD timer registry"
+        home: "player_movement.script TIMER_REGISTRY"
+        consumers: ["pick_urgent_timer + tick_powerup_bar"]
+        drift_check: "Adding a timed powerup = one row + one tick_mirrored_timers decrement (if spawner-side). v3_ui_ux powerup_lifecycle_ux.active phase mandates the bar for any duration-based powerup. Verified covers grace, swarm, blackhole as of id 231; charge-based (ward) and sub-second (homing) powerups skip by design."
+
+  # ─────────────────────────────────────────────────────────────
+  # 6. HOT-PATH SEQUENCES — Mermaid sequence diagrams
+  # ─────────────────────────────────────────────────────────────
+  hot_path_sequences:
+    player_death_to_telemetry:
+      mermaid: |
+        sequenceDiagram
+            participant EN as enemy.script
+            participant PM as player_movement.script
+            participant SP as spawner.script
+            participant Reg as powerup_registry
+            participant GO as game_over.gui_script
+            participant TEL as telemetry.lua
+            participant SES as session.lua
+
+            EN->>PM: msg.post("kill_player", { strategy })
+            Note over PM: hit_committed marker (BUG-003) — die() can race kill commit
+            PM->>SP: msg.post("player_killed_by", { strategy, kill_pos })
+            SP->>Reg: cleanup_on_death(self)
+            Reg->>SP: deactivate(ironman, ward, homing, swarm, ...)
+            SP->>SP: serialize kill_buckets via json.encode (BUG-403 sentinel)
+            SP->>GO: msg.post("show_score", { run_meta with kill_rate_buckets })
+            GO->>SES: read session_run, bucket_id
+            GO->>TEL: scoreboard(score, time, nickname)
+            GO->>TEL: send_death(run_meta)
+            TEL->>TEL: enqueue + flush retry queue (BUG-411)
+            TEL-->>charles.pzrank.com: HTTP POST /telemetry
+            GO->>GO: nudge HARD button if close-to-record (BUG-704)
+
+    powerup_pickup_lifecycle:
+      pointer: "See powerup_architecture.lifecycle_sequence_mermaid above (already a sequence diagram)."
+
+    enemy_spawn_to_tick:
+      mermaid: |
+        sequenceDiagram
+            participant SP as spawner.script
+            participant Strat as strategies.lua
+            participant EN as enemy.script
+
+            SP->>SP: tick_spawn_cycle (phase + interval)
+            SP->>SP: pick strategy from PHASE_PATTERNS[difficulty_phase]
+            SP->>EN: factory.create + msg.post("init_enemy", { strategy, target })
+            EN->>Strat: read STRATEGY_TARGET_RESOLVERS[strategy]
+            EN->>EN: resolve target position
+            loop every frame
+                EN->>EN: tick_thermal_movement (acceleration vs survival_time)
+                EN->>EN: apply_dodge_weave (5 sport-inspired tactics)
+                EN->>EN: separate_from(other enemies, BOUNCE_MARGIN clamp — BUG-203)
+                EN->>EN: check tackle range (tackle.lua SOT)
+            end
+            Note over EN: hit_committed + HIT_CONFIRM_FRAMES (BUG-207) gate the kill
+            EN->>SP: msg.post("enemy_died", { id })
+            SP->>SP: kill_buckets[bucket_id]++ ; remove from self.enemies
+
+  # ─────────────────────────────────────────────────────────────
+  # 7. DEFOLD PATTERNS — used throughout
+  # ─────────────────────────────────────────────────────────────
+  defold_patterns:
+    message_passing_async:
+      rule: "msg.post(url, message_id, payload) arrives next frame. NEVER assume same-frame processing."
+      patterns_in_use:
+        confirm_on_receive: "spawner posts msg.post(enemy_id, 'kill'); enemy posts back enemy_died when actually destroyed; spawner removes from registry on the confirmation, not on the kill post. (BUG-302 pattern)"
+        hit_confirm:        "enemy marks hit_committed = true and HIT_CONFIRM_FRAMES countdown; player has that many frames to commit absorb (BUG-207)."
+
+    zero_false_serialization:
+      rule: "Defold msg.post drops fields whose value is 0 or false."
+      workarounds_in_use:
+        - "kill_buckets serialized via json.encode to a string before posting (spawner.script:898 area)"
+        - "Receivers default missing numeric fields with `or 0` before reading"
+      doc_pointer: "v5_0_compact_software_engineer_principles.yaml mobile_game_specific.defold_patterns.zero_false_serialization_bug"
+
+    factory_and_tracking:
+      rule: "factory.create(factory_url, position) returns an id. Always track ids in a local table keyed by tostring(id). On despawn: msg.post(id, 'kill') and remove from the table on confirmation."
+      examples:
+        - "self.enemies[tostring(id)] = id"
+        - "self.ward_orbs[tostring(id)] = { id = id, slot = ..., alive = true }"
+
+    gui_safety:
+      rule: "gui.get_node(id) throws on missing id. util/gui_safe.lua exports try_node returning nil on miss."
+      when_to_use: "whenever iterating node id lists supplied by another module (poll_powerup, leaderboard) — they may extend ids before the .gui art lands"
+      milestones: ["BUG-309", "BUG-310"]
+
+    pcall_destructure_footgun:
+      wrong_lua: |
+        local _, x = pcall(...)   -- WRONG: x is error_string on failure (truthy)
+        if x then ... end          -- silently passes; x.field crashes
+      right_lua: |
+        local ok, x = pcall(...)
+        if ok then ... end
+      milestone: "BUG-311 — single-site fix in homing_handler 2026-04-26"
+
+  # ─────────────────────────────────────────────────────────────
+  # 8. TELEMETRY & SERVER
+  # ─────────────────────────────────────────────────────────────
+  telemetry_and_server:
+    endpoint: "https://charles.pzrank.com/telemetry"
+    events: [scoreboard, death, error, "plus debug events"]
+    retry_queue:
+      mechanism: "in-memory queue + monotonic_ms backoff"
+      survives_offline: true
+      milestone: "BUG-411"
+    leaderboard_fetch:
+      url: "GET /scoreboard?weekly=1&limit=100&id=185"
+      default_view: "weekly (since log id 188)"
+    anti_spam:
+      mechanism: "device_id sys.save'd so server can dedup"
+      milestone: "BUG-401"
+    pii_boundary:
+      sent: ["nickname (player-chosen)"]
+      not_sent: ["device names", "explicit IPs"]
+      caveat: "server may log IP at the HTTP layer"
+      open_audit: "ARCH-006"
+
+  # ─────────────────────────────────────────────────────────────
+  # 9. BUILD / RELEASE WORKFLOW
+  # ─────────────────────────────────────────────────────────────
+  build_release_workflow:
+    steps:
+      - "1. Make code changes"
+      - "2. Run `bash scripts/bump_version.sh patch` (or minor/major/X.Y.Z)"
+      - "   - Edits util/version.lua M.VERSION = { major, minor, patch }"
+      - "   - Re-bakes assets/cover_fav_icon/cover.png from cover_base.png via magick"
+      - "   - Updates auto-memory splash_version_overlay.md"
+      - "3. Append entry to log_refactor_llm_claude.yaml (next id, brief, why, bump line)"
+      - "4. Open Defold editor → build → run on device"
+      - "5. (No CI yet — TEST-001 + CI-001 milestones track that)"
+
+  # ─────────────────────────────────────────────────────────────
+  # 10. CONVENTIONS REFERENCE
+  # ─────────────────────────────────────────────────────────────
+  conventions:
+    naming:
+      handler_module: "<name>_handler.lua — SRP powerup handler module"
+      defold_go: "<name>.go + <name>.script — Defold game object + its script"
+      gui: "*.gui + *.gui_script — Defold GUI scene + its backing Lua"
+      constants: "<NAME>_* in SCREAMING_SNAKE at file top"
+      lua_locals: "snake_case"
+      self_fields: "self.<powerup>_<thing> (e.g. self.ward_active, self.swarm_drones)"
+
+    file_size_budgets_v5:
+      files:    "≤500 ideal, ≤1000 acceptable, >1000 god_object"
+      functions: "≤20 ideal, ≤65 good, 100 hard limit"
+      coupling: "≤9 module-level requires per file (moderate ceiling)"
+      grandfathered:
+        - { file: spawner.script, loc: 1112, milestone: SPAWN-011, gating: TEST-001 }
+        - { file: enemy.script,   loc: 1073, milestone: ENEMY-012, gating: TEST-001 }
+
+    log_entry_template:
+      structure_yaml: |
+        - id: <next int>
+          date: YYYY-MM-DD
+          type: bugfix | refactor | feature | balance | dev_tooling | docs
+          scope: <subsystem>
+          driver: |
+            <why this change>
+          <change-specific keys>
+          test_plan:
+            - "<bullet>"
+          bump: "X.Y.Z -> X.Y.Z' (patch|minor|major: <one-line>)"
+      read_protocol: "Read(file, offset=1, limit=1) for last_modified, then `tail -30` for next id. NEVER read full file (4000+ lines)."
+
+    memory_persistent_context:
+      index_file: ".claude/projects/<project>/memory/MEMORY.md"
+      format: "one-line entries — `- [Title](file.md) — one-line hook`"
+      content_files: "frontmatter (name, description, type) + body in same directory"
+      contract: "see system prompt for the full contract"
+
+  # ─────────────────────────────────────────────────────────────
+  # 11. GREP CHEATSHEET
+  # ─────────────────────────────────────────────────────────────
+  grep_cheatsheet:
+    every_powerup_activate:        { what: "all M.activate functions",        pattern: "M.activate", path: "main/scene/powerup/" }
+    every_msg_post_target:         { what: "every msg.post send site",        pattern: "msg.post(.*\"<msg_id>\"", path: "main/" }
+    every_balance_constant_read:   { what: "all reads of a tunable",          pattern: "<CONSTANT_NAME>", path: "main/", followup: "check balance.yaml" }
+    every_save_file_reader:        { what: "every persistent-state reader",   pattern: "sys.get_save_file or sys.load", path: "main/" }
+    every_fitness_function:        { what: "every CI/quality script",         pattern: "scripts/check_*.sh" }
+    every_fixed_milestone:         { what: "every closed milestone",          pattern: "status: done", path: "LLM_BRAIN/{bugfix,refactor}_milestones.yaml" }
+
+  # ─────────────────────────────────────────────────────────────
+  # 12. WHEN THIS FILE GOES STALE
+  # ─────────────────────────────────────────────────────────────
+  staleness_guide:
+    triggers:
+      new_subsystem:        "add to module_map and component_diagram.mermaid"
+      new_sot:              "add row to sot_registry.entries"
+      new_hot_path:         "add a hot_path_sequences entry with mermaid"
+      new_convention:       "add to conventions"
+      new_defold_gotcha:    "add to defold_patterns"
+    sole_sot_note: "architecture.md retired (DOC-002 wontfix). architecture.yaml is the only architecture-doc SOT. Update meta.last_updated whenever you edit."

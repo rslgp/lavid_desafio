@@ -1,0 +1,1528 @@
+# =============================================================================
+# ReNTAI / CLUSTER-19 — DESAFIO P01 FULLSTACK
+# Módulo de Teleconsultoria com Validação Inteligente de Documentos
+# -----------------------------------------------------------------------------
+# Plano de implementação organizado por equipe completa de desenvolvimento.
+# Cada membro recebe um "brain pack" — referências dos YAMLs do LLM_BRAIN
+# que devem ser carregados como memória durável no início de cada sessão.
+# Fonte do desafio: Desafio_P01_Fullstack_ReNTAI.docx.pdf
+# =============================================================================
+
+meta:
+  project_code: "RENTAI-P01"
+  project_name: "V4H Teleconsultoria Module — MVP"
+  client: "LAVID / UFPB — Programa SUS Digital"
+  delivery_email: "selecao.rentai@lavid.ufpb.br"
+  email_subject: "Desafio ReNTAI 2026 — P01 — [Seu Nome]"
+  brain_root: "c:/Users/rafaelleao/Desktop/lavid/LLM_BRAIN"
+  pdf_source:  "c:/Users/rafaelleao/Desktop/lavid/Desafio_P01_Fullstack_ReNTAI.docx.pdf"
+  approach:
+    - "spec-driven (OpenAPI antes do código)"
+    - "contract-first (interface IA / backend / frontend definidas)"
+    - "ADRs + diagrama C4 (Contexto + Containers) — bônus do edital"
+    - "TDD/BDD nos fluxos críticos (upload + validação + parecer)"
+  bonus_targets:
+    - "abordagem estruturada explícita (este arquivo + ADRs)"
+    - "entrega antecipada com README completo"
+    - "seção 'Ferramentas de IA utilizadas' obrigatória no README"
+
+# -----------------------------------------------------------------------------
+# 0. QUICK REFERENCE — leia primeiro (padrão herdado de architecture.yaml)
+# -----------------------------------------------------------------------------
+quick_reference:
+  when_you_need_to:
+    add_an_api_route:           "atualizar OpenAPI primeiro (apps/api/openapi.yaml) -> gerar tipos -> implementar handler"
+    change_ai_provider:         "trocar env AI_PROVIDER=mock|openai|hf — sem alterar código"
+    tune_validation_threshold:  "env AI_VALIDATION_THRESHOLD (0..1) — default 0.7"
+    add_a_specialty:            "enum em prisma/schema.prisma + openapi + frontend dropdown (DRY: gerar TS via openapi-typescript)"
+    register_new_status:        "atualizar status_state_machine + adicionar transition guard no service"
+    write_an_adr:               "docs/adr/NNNN-title.md — formato Nygard (Context/Decision/Status/Consequences)"
+    update_diagram_c4:          "docs/architecture/c4-{context|container}.md — bloco mermaid"
+    bump_openapi:               "scripts/openapi-diff.sh main HEAD — bloqueia PR se breaking"
+    run_full_stack_local:       "docker compose up --build (deps: docker 24+, node 20)"
+    seed_dev_data:              "pnpm --filter api db:seed (2 solicitantes, 2 especialistas, 3 consultas)"
+    open_close_milestone:       "este arquivo, seção milestones — mover para 'done' com data e PR link"
+
+  golden_paths:
+    happy_path_new_consult:     "login(solicitante) -> /dashboard -> 'Nova' -> form -> upload(PDF) -> IA aprova -> POST /consultations -> 201"
+    happy_path_parecer:         "login(especialista) -> /consultations/:id -> 'Registrar Parecer' -> texto -> POST -> WS push -> status=Concluída"
+    rejection_path_low_score:   "upload -> classifier.score<threshold -> 422 {score, threshold, message} -> UI exibe score"
+
+  must_not_do:
+    - "Não commitar .env (apenas .env.example)"
+    - "Não chamar provider de IA direto do controller — sempre via porta DocumentClassifierProvider"
+    - "Não armazenar JWT em localStorage — usar cookie httpOnly + SameSite"
+    - "Não usar PDF.js/imagem no cliente para 'validar' — a validação é server-side com persistência"
+    - "Não mockar autorização nos testes de integração — usar guards reais com JWT de teste"
+    - "Não acoplar Especialista a uma especialidade fixa (1 médico pode atender múltiplas)"
+
+# -----------------------------------------------------------------------------
+# 0.1 GLOSSÁRIO DE DOMÍNIO (telessaúde APS)
+# -----------------------------------------------------------------------------
+glossary:
+  APS:            "Atenção Primária à Saúde — origem das solicitações"
+  Solicitante:    "Profissional da APS que abre a teleconsultoria"
+  Especialista:   "Médico remoto que recebe e responde a teleconsulta"
+  Teleconsultoria: "Pedido de segunda-opinião assíncrono entre APS e Especialista"
+  Parecer:        "Resposta clínica do Especialista; ao registrar, fecha a teleconsulta"
+  Especialidade:  "Cardiologia | Cirurgia Robótica | Odontologia | Doenças Raras | Oxigenoterapia"
+  Status:         "Pendente | EmAndamento | Concluida | Cancelada"
+  Score_IA:       "Confiança [0..1] do classificador documental sobre 'é documento clínico?'"
+  Threshold:      "Corte configurável; score < threshold => upload rejeitado"
+  V4H:            "Video for Health — plataforma-mãe do projeto ReNTAI"
+
+# -----------------------------------------------------------------------------
+# 1. ESCOPO DO PRODUTO (do PDF, fielmente)
+# -----------------------------------------------------------------------------
+product_scope:
+  must_have:
+    auth_profiles:
+      - "Cadastro com perfil: Solicitante (APS) | Especialista"
+      - "Sessão por token (JWT recomendado)"
+      - "RBAC em todas as rotas relevantes"
+    dashboard:
+      columns: [ID, paciente_nome_ou_iniciais, especialidade, data, status]
+      search: ["especialidade", "nome_paciente"]
+      filters: { status: [Pendente, EmAndamento, Concluida, Cancelada], date_range: true }
+      buttons: { nova_teleconsultoria: "apenas Solicitante", ver_detalhes: "todos" }
+    new_consult_form:
+      fields:
+        - nome_ou_iniciais_paciente
+        - data_nascimento
+        - especialidade  # [Cardiologia, Cirurgia_Robotica, Odontologia, Doencas_Raras, Oxigenoterapia]
+        - hipotese_diagnostica
+        - historia_clinica_resumida
+      upload: "PDF ou imagem — validação inteligente síncrona"
+    ai_document_validation:
+      contract: "interface real, documentada, substituível via env var"
+      providers_supported: ["mock", "external_api", "self_hosted"]
+      threshold_env: "AI_VALIDATION_THRESHOLD"  # configurável
+      reject_behavior: "rejeitar upload + mensagem clara exibindo o score"
+      persisted_fields: [score, provider, threshold_applied, timestamp]
+    detail_screen:
+      blocks: [dados_clinicos_resumo, timeline_status, pareceres]
+      register_parecer: "apenas Especialista responsável"
+      export_pdf: true
+    realtime:
+      on_parecer_registered:
+        - "notificar Solicitante sem reload (WebSocket ou SSE)"
+        - "status muda automaticamente para Concluída"
+  readme_required_sections:
+    - "Arquitetura da solução (decisões + porquê)"
+    - "Instruções de execução do ambiente do zero"
+    - "Como configurar/substituir o serviço de validação de IA"
+    - "Como testar o fluxo completo"
+    - "Limitações conhecidas + diferenças vs produção"
+    - "Ferramentas de IA utilizadas (OBRIGATÓRIA — omissão desclassifica)"
+
+# -----------------------------------------------------------------------------
+# 1.1 NON-GOALS (explicitamente fora do MVP — entra em "Limitações conhecidas")
+# -----------------------------------------------------------------------------
+non_goals:
+  - "Videochamada / WebRTC ao vivo (foco é teleconsultoria assíncrona)"
+  - "Multi-tenant / múltiplas UBS isoladas (assume tenant único)"
+  - "Chat livre entre Solicitante e Especialista (apenas Parecer estruturado)"
+  - "Assinatura digital ICP-Brasil dos pareceres (compliance, prod-only)"
+  - "Integração com prontuário eletrônico externo (e-SUS PEC, RNDS)"
+  - "Antivírus de upload em produção (apenas stub no MVP — sinalizado em README)"
+  - "Painel de métricas em Grafana (apenas /health + logs estruturados no MVP)"
+  - "Fila assíncrona para validação IA (síncrono basta no MVP; nota de scale no README)"
+  - "Internacionalização — UI fixa em pt-BR (texto público SUS)"
+  - "Modo offline / PWA installável (não exigido pelo PDF)"
+
+# -----------------------------------------------------------------------------
+# 1.2 OPEN QUESTIONS / DEFERRED DECISIONS (revisitar antes de produção)
+# -----------------------------------------------------------------------------
+open_questions_deferred:
+  - id: "Q-01"
+    question: "Especialista pode atender qualquer consulta de sua especialidade ou só por atribuição manual?"
+    current_assumption: "Auto-assign no primeiro 'Ver detalhes' (lock otimista). Revisar com clínico."
+    when_to_decide: "antes de produção / piloto APS"
+  - id: "Q-02"
+    question: "Threshold de IA deve ser por especialidade (ex: Cardiologia 0.8, Raras 0.6)?"
+    current_assumption: "Global via AI_VALIDATION_THRESHOLD. Aceitável p/ MVP; ADR-0003 reaberto se necessário."
+    when_to_decide: "após coleta de score distribuído (50+ uploads reais)"
+  - id: "Q-03"
+    question: "Retention policy dos anexos clínicos (LGPD)?"
+    current_assumption: "MVP guarda indefinido; produção precisa de TTL + direito de esquecimento."
+    when_to_decide: "antes de qualquer ambiente com PII real"
+  - id: "Q-04"
+    question: "Múltiplos pareceres por consulta (segunda opinião) ou só um?"
+    current_assumption: "Schema suporta N pareceres; UX exibe o último + histórico. Revisitar com produto."
+    when_to_decide: "feedback piloto"
+  - id: "Q-05"
+    question: "Cancelar consulta com parecer já registrado é permitido?"
+    current_assumption: "Não — Concluida é terminal. Cancelamento só em Pendente/EmAndamento."
+    when_to_decide: "decidido no status_state_machine — não reabrir sem ADR novo"
+
+# -----------------------------------------------------------------------------
+# 2. STACK PROPOSTA (justificável em ADR)
+# -----------------------------------------------------------------------------
+proposed_stack:
+  frontend:
+    framework: "Next.js 14 (App Router) + TypeScript"
+    ui: "TailwindCSS + shadcn/ui (acessibilidade AA)"
+    state: "React Query + Zustand"
+    realtime_client: "socket.io-client OU EventSource (SSE)"
+    pdf_export: "react-pdf ou jsPDF"
+  backend:
+    runtime: "Node.js 20 + TypeScript"
+    framework: "NestJS (DI + decorators alinhados ao SOLID)"
+    auth: "JWT + Passport + bcrypt"
+    db: "PostgreSQL 16 + Prisma ORM"
+    storage: "S3-compatible (MinIO local)"
+    realtime_server: "socket.io OU SSE nativo"
+    api_spec: "OpenAPI 3.1 (gerada via Nest Swagger module)"
+  ai_service:
+    interface: "DocumentClassifierProvider (port)"
+    adapters:
+      - "MockClassifier (default em dev/test)"
+      - "OpenAIVisionClassifier (prod opcional)"
+      - "HuggingFaceClassifier (alternativa OSS)"
+  infra:
+    container: "Docker Compose (api + web + db + minio + mock-ai)"
+    ci: "GitHub Actions (lint + test + build + openapi-diff)"
+
+# -----------------------------------------------------------------------------
+# 2.1 ESTRUTURA DE PASTAS (monorepo pnpm workspaces)
+# -----------------------------------------------------------------------------
+folder_structure: |
+  rentai-p01/
+  ├── apps/
+  │   ├── api/                          # NestJS backend
+  │   │   ├── src/
+  │   │   │   ├── auth/                 # JWT, guards, RBAC
+  │   │   │   ├── users/                # cadastro, perfis
+  │   │   │   ├── consultations/        # CRUD + filtros
+  │   │   │   ├── uploads/              # multer + validação IA
+  │   │   │   ├── ai/                   # porta + adapters
+  │   │   │   │   ├── classifier.port.ts
+  │   │   │   │   ├── mock.adapter.ts
+  │   │   │   │   ├── openai.adapter.ts
+  │   │   │   │   └── hf.adapter.ts
+  │   │   │   ├── pareceres/            # POST parecer + side-effects
+  │   │   │   ├── realtime/             # websocket gateway
+  │   │   │   ├── pdf/                  # export resumo
+  │   │   │   └── common/               # filters, interceptors, dto
+  │   │   ├── prisma/
+  │   │   │   ├── schema.prisma
+  │   │   │   ├── seed.ts
+  │   │   │   └── migrations/
+  │   │   ├── test/                     # e2e + contract
+  │   │   └── openapi.yaml              # SOT do contrato
+  │   └── web/                          # Next.js frontend
+  │       ├── app/
+  │       │   ├── (auth)/login,register
+  │       │   ├── (app)/dashboard
+  │       │   ├── (app)/consultations/new
+  │       │   ├── (app)/consultations/[id]
+  │       │   └── api/                  # route handlers (proxy)
+  │       ├── components/ui/            # shadcn
+  │       ├── components/domain/        # ConsultCard, UploadDropzone, ScoreBadge
+  │       ├── lib/api-client/           # gerado de openapi
+  │       ├── lib/realtime/             # ws/sse client
+  │       └── tests/e2e/                # playwright
+  ├── packages/
+  │   ├── types/                        # tipos gerados do OpenAPI
+  │   └── tsconfig/                     # base configs
+  ├── docs/
+  │   ├── adr/                          # ADRs (Nygard format)
+  │   │   ├── 0001-stack.md
+  │   │   ├── 0002-auth.md
+  │   │   ├── 0003-ai-provider.md
+  │   │   └── 0004-realtime.md
+  │   ├── architecture/
+  │   │   ├── c4-context.md             # mermaid
+  │   │   ├── c4-containers.md          # mermaid
+  │   │   └── data-model.md             # ERD mermaid
+  │   ├── threat-model.md
+  │   └── runbook.md
+  ├── scripts/
+  │   ├── openapi-diff.sh
+  │   ├── bump-version.sh
+  │   └── seed-fixtures.sh
+  ├── .github/workflows/
+  │   ├── ci.yml
+  │   └── pr-checks.yml
+  ├── docker-compose.yml
+  ├── .env.example
+  ├── pnpm-workspace.yaml
+  ├── README.md                         # ler antes de qualquer coisa
+  └── IMPLEMENTATION_PLAN.yaml          # este arquivo
+
+# -----------------------------------------------------------------------------
+# 2.2 .env.example — TODAS as variáveis documentadas
+# -----------------------------------------------------------------------------
+env_example:
+  # API
+  - NODE_ENV: "development"
+  - PORT: 3001
+  - DATABASE_URL: "postgresql://rentai:rentai@db:5432/rentai"
+  # Auth
+  - JWT_SECRET: "change-me-min-32-chars"
+  - JWT_TTL: "8h"
+  - REFRESH_TTL: "30d"
+  - COOKIE_DOMAIN: "localhost"
+  - COOKIE_SECURE: "false"          # true em prod
+  # Storage
+  - S3_ENDPOINT: "http://minio:9000"
+  - S3_REGION: "us-east-1"
+  - S3_BUCKET: "rentai-uploads"
+  - S3_KEY: "minio"
+  - S3_SECRET: "minio12345"
+  # AI Validation (substituível — req. PDF §2.4)
+  - AI_PROVIDER: "mock"             # mock | openai | huggingface
+  - AI_VALIDATION_THRESHOLD: "0.7"  # 0..1; score < threshold => reject
+  - AI_TIMEOUT_MS: "8000"
+  - OPENAI_API_KEY: ""              # se AI_PROVIDER=openai
+  - OPENAI_MODEL: "gpt-4o-mini"
+  - HF_API_TOKEN: ""                # se AI_PROVIDER=huggingface
+  - HF_MODEL: "microsoft/dit-base-finetuned-rvlcdip"
+  # Web
+  - NEXT_PUBLIC_API_URL: "http://localhost:3001"
+  - NEXT_PUBLIC_WS_URL: "ws://localhost:3001"
+  # Observability
+  - LOG_LEVEL: "info"
+  - OTEL_EXPORTER_OTLP_ENDPOINT: ""  # opcional
+
+# -----------------------------------------------------------------------------
+# 2.3 CATÁLOGO DE ENDPOINTS (sumário do OpenAPI)
+# -----------------------------------------------------------------------------
+api_endpoints:
+  auth:
+    - { method: POST,  path: "/auth/register",            role: public,        body: "RegisterDto", returns: "201 UserDto" }
+    - { method: POST,  path: "/auth/login",               role: public,        body: "LoginDto",    returns: "200 + httpOnly cookie" }
+    - { method: POST,  path: "/auth/logout",              role: authenticated, returns: "204" }
+    - { method: GET,   path: "/auth/me",                  role: authenticated, returns: "200 UserDto" }
+  consultations:
+    - { method: GET,   path: "/consultations",            role: authenticated, query: "status, q, from, to, page", returns: "Page<ConsultationListItem>" }
+    - { method: POST,  path: "/consultations",            role: solicitante,   body: "NewConsultationDto (multipart)", returns: "201 ConsultationDto" }
+    - { method: GET,   path: "/consultations/:id",        role: authenticated, returns: "200 ConsultationDetailDto" }
+    - { method: PATCH, path: "/consultations/:id/status", role: especialista,  body: "{status}", returns: "200" }
+    - { method: GET,   path: "/consultations/:id/pdf",    role: authenticated, returns: "200 application/pdf" }
+  pareceres:
+    - { method: POST,  path: "/consultations/:id/pareceres", role: especialista_responsavel, body: "ParecerDto", returns: "201 ParecerDto + side-effect: status=Concluida + WS broadcast" }
+    - { method: GET,   path: "/consultations/:id/pareceres", role: authenticated, returns: "Parecer[]" }
+  uploads:
+    - { method: POST,  path: "/uploads/validate",         role: solicitante,   body: "multipart file", returns: "200 {accepted, score, provider, threshold} | 422 {rejected, score, threshold, message}" }
+  realtime:
+    - { method: WS,    path: "/ws",                       role: authenticated, events_out: ["consultation.updated", "parecer.created"] }
+  health:
+    - { method: GET,   path: "/health",                   role: public,        returns: "200 {status: ok, deps: {...}}" }
+
+# -----------------------------------------------------------------------------
+# 2.4 MODELO DE DADOS (ERD em mermaid)
+# -----------------------------------------------------------------------------
+data_model:
+  mermaid: |
+    erDiagram
+      USER ||--o{ CONSULTATION : creates
+      USER ||--o{ PARECER : writes
+      CONSULTATION ||--o{ STATUS_EVENT : has
+      CONSULTATION ||--|| AI_VALIDATION : has
+      CONSULTATION ||--o{ PARECER : receives
+      CONSULTATION ||--o| ATTACHMENT : has
+
+      USER {
+        uuid id PK
+        string email UK
+        string password_hash
+        enum role "SOLICITANTE | ESPECIALISTA"
+        string full_name
+        string[] specialties "nullable, ESPECIALISTA only"
+        timestamp created_at
+      }
+      CONSULTATION {
+        uuid id PK
+        uuid requester_id FK
+        uuid assignee_id FK "nullable"
+        string patient_label "nome ou iniciais"
+        date patient_birthdate
+        enum specialty
+        text hypothesis
+        text clinical_history
+        enum status "PENDENTE | EM_ANDAMENTO | CONCLUIDA | CANCELADA"
+        timestamp created_at
+        timestamp updated_at
+      }
+      ATTACHMENT {
+        uuid id PK
+        uuid consultation_id FK
+        string s3_key
+        string mime_type
+        int    size_bytes
+        string sha256
+        timestamp created_at
+      }
+      AI_VALIDATION {
+        uuid id PK
+        uuid consultation_id FK
+        float score
+        float threshold_applied
+        string provider "mock | openai | huggingface"
+        string provider_version
+        bool accepted
+        text raw_response_json
+        timestamp validated_at
+      }
+      PARECER {
+        uuid id PK
+        uuid consultation_id FK
+        uuid author_id FK
+        text content
+        timestamp created_at
+      }
+      STATUS_EVENT {
+        uuid id PK
+        uuid consultation_id FK
+        enum from_status
+        enum to_status
+        uuid actor_id FK
+        text reason "nullable"
+        timestamp at
+      }
+
+# -----------------------------------------------------------------------------
+# 2.5 MÁQUINA DE ESTADOS DA TELECONSULTORIA
+# -----------------------------------------------------------------------------
+status_state_machine:
+  states: [Pendente, EmAndamento, Concluida, Cancelada]
+  initial: Pendente
+  transitions:
+    - { from: Pendente,    to: EmAndamento, trigger: "Especialista abre o detalhe",         actor: especialista, side_effects: ["assignee_id := actor", "STATUS_EVENT"] }
+    - { from: Pendente,    to: Cancelada,   trigger: "Solicitante cancela",                  actor: solicitante,  side_effects: ["STATUS_EVENT"] }
+    - { from: EmAndamento, to: Concluida,   trigger: "POST /pareceres bem-sucedido",         actor: especialista, side_effects: ["status_event", "ws push 'parecer.created'"] }
+    - { from: EmAndamento, to: Cancelada,   trigger: "Solicitante cancela (com motivo)",     actor: solicitante,  side_effects: ["STATUS_EVENT"] }
+  guards:
+    - "Concluida e Cancelada são terminais — nenhuma transição saindo"
+    - "Apenas o assignee pode registrar parecer (regra do PDF §2.5)"
+    - "Solicitante só cancela suas próprias consultas"
+
+# -----------------------------------------------------------------------------
+# 2.6 CONTRATO DA PORTA DE IA (a peça mais sensível do desafio)
+# -----------------------------------------------------------------------------
+ai_provider_contract:
+  port_pseudo_typescript: |
+    // apps/api/src/ai/classifier.port.ts
+    export interface ClassifierInput {
+      bytes: Buffer;
+      mime: 'application/pdf' | 'image/png' | 'image/jpeg';
+      filename: string;
+    }
+    export interface ClassifierOutput {
+      score: number;             // 0..1 — confiança de que é doc clínico
+      provider: string;          // 'mock' | 'openai' | 'huggingface'
+      providerVersion: string;   // p.ex. 'gpt-4o-mini@2026-04'
+      raw: unknown;              // resposta crua p/ auditoria
+      latencyMs: number;
+    }
+    export const CLASSIFIER = Symbol('DocumentClassifierProvider');
+    export interface DocumentClassifierProvider {
+      classify(input: ClassifierInput): Promise<ClassifierOutput>;
+    }
+  adapters:
+    mock:
+      behavior: "Determinístico por sha256(bytes); score=0.95 se filename contém 'clin', 0.4 caso contrário"
+      use_in: ["dev", "test", "CI"]
+    openai:
+      model: "gpt-4o-mini com vision"
+      prompt: "system: 'Você é um classificador de documentos clínicos. Retorne JSON {is_clinical: bool, confidence: 0..1, reason: str}.'"
+      retries: "1 retry com jitter 250-750ms; circuit-breaker após 3 falhas em 60s"
+    huggingface:
+      model: "microsoft/dit-base-finetuned-rvlcdip (DocType classification)"
+      mapping: "classes 'medical', 'questionnaire' => is_clinical=true"
+  selection:
+    env_var: "AI_PROVIDER"
+    factory: "AiModule.forRoot({ provider: process.env.AI_PROVIDER }) — registra via DI"
+  decision_flow_mermaid: |
+    flowchart TD
+      A[POST /uploads/validate] --> B[size & mime guard]
+      B -->|ok| C[Classifier.classify]
+      B -->|fail| R1[422 invalid_file]
+      C --> D{score >= threshold?}
+      D -->|yes| E[persist AI_VALIDATION accepted=true] --> S[200 OK + signed_key]
+      D -->|no|  F[persist AI_VALIDATION accepted=false] --> R2[422 {score, threshold, message}]
+      C -->|timeout/error| G[persist AI_VALIDATION accepted=false provider=error] --> R3[503 ai_unavailable]
+
+# -----------------------------------------------------------------------------
+# 2.7 DIAGRAMA C4 — CONTEXTO + CONTAINERS (bônus do edital)
+# -----------------------------------------------------------------------------
+c4_diagrams:
+  context_mermaid: |
+    C4Context
+    title Contexto — Módulo de Teleconsultoria ReNTAI
+    Person(solic, "Solicitante (APS)", "Médico/enfermeiro na atenção primária")
+    Person(esp,   "Especialista",       "Cardio/Cirurgia/Odonto/Raras/Oxig.")
+    System(rentai, "ReNTAI Teleconsulta", "Recebe pedidos, valida documentos com IA, intermedia pareceres")
+    System_Ext(ai, "Provedor de IA",      "OpenAI Vision / Hugging Face / Mock")
+    System_Ext(s3, "Object Storage",      "Armazena documentos clínicos")
+    Rel(solic, rentai, "Abre teleconsulta + upload de documento")
+    Rel(esp,   rentai, "Recebe pedido, registra parecer")
+    Rel(rentai, ai,    "Classifica documento (score + provider)")
+    Rel(rentai, s3,    "Persiste anexos")
+  container_mermaid: |
+    C4Container
+    title Containers — ReNTAI Teleconsulta
+    Person(solic, "Solicitante")
+    Person(esp,   "Especialista")
+    System_Boundary(rentai, "ReNTAI") {
+      Container(web,  "Web App",  "Next.js 14",   "UI Solicitante/Especialista, realtime client")
+      Container(api,  "API",      "NestJS",       "REST + WS, auth JWT, RBAC, orquestra IA")
+      Container(ai_m, "AI Adapter Layer", "TS port + adapters", "Mock | OpenAI | HF — env-driven")
+      ContainerDb(db, "Postgres", "Prisma",       "users, consultations, ai_validation, pareceres")
+      Container(s3,   "MinIO",    "S3-compat",    "anexos PDF/imagem")
+    }
+    System_Ext(extAi, "Provedor de IA externo")
+    Rel(solic, web, "HTTPS")
+    Rel(esp,   web, "HTTPS")
+    Rel(web,   api, "HTTPS + WS (cookie httpOnly)")
+    Rel(api,   ai_m, "in-process port")
+    Rel(ai_m,  extAi, "HTTPS (opcional, conforme AI_PROVIDER)")
+    Rel(api,   db,  "SQL")
+    Rel(api,   s3,  "S3 SDK")
+
+# -----------------------------------------------------------------------------
+# 2.7b DIAGRAMAS DE SEQUÊNCIA — fluxos críticos
+# -----------------------------------------------------------------------------
+sequence_diagrams:
+  auth_login_mermaid: |
+    sequenceDiagram
+      participant U as Usuário (browser)
+      participant W as Web (Next.js)
+      participant A as API (NestJS)
+      participant DB as Postgres
+      U->>W: POST /login {email, senha}
+      W->>A: POST /auth/login
+      A->>DB: SELECT user WHERE email
+      DB-->>A: user{password_hash, role}
+      A->>A: bcrypt.compare(senha, hash)
+      alt OK
+        A-->>W: 200 + Set-Cookie: jwt (HttpOnly, SameSite=Lax)
+        W-->>U: redirect /dashboard
+      else FAIL
+        A-->>W: 401 invalid_credentials
+        A->>A: rate-limit counter++
+      end
+
+  upload_validation_mermaid: |
+    sequenceDiagram
+      participant U as Solicitante
+      participant W as Web
+      participant A as API
+      participant C as Classifier (port)
+      participant X as Adapter (mock|openai|hf)
+      participant S as S3/MinIO
+      participant DB as Postgres
+      U->>W: arrasta PDF na dropzone
+      W->>A: POST /uploads/validate (multipart)
+      A->>A: guard MIME + tamanho (max 10MB)
+      A->>C: classify({bytes, mime, filename})
+      C->>X: invoca adapter conforme AI_PROVIDER
+      X-->>C: {score, providerVersion, raw, latencyMs}
+      C-->>A: ClassifierOutput
+      alt score >= threshold
+        A->>S: PutObject(bytes) -> s3_key
+        A->>DB: INSERT AI_VALIDATION(accepted=true, threshold_applied, ...)
+        A-->>W: 200 {accepted:true, score, s3_key}
+      else score < threshold
+        A->>DB: INSERT AI_VALIDATION(accepted=false, ...)
+        A-->>W: 422 {accepted:false, score, threshold, message}
+        W-->>U: exibe score + motivo
+      end
+
+  parecer_and_realtime_mermaid: |
+    sequenceDiagram
+      participant E as Especialista
+      participant W as Web (esp)
+      participant A as API
+      participant DB as Postgres
+      participant WS as Realtime Gateway
+      participant SW as Web (solicitante, conectado via WS)
+      E->>W: clica "Registrar Parecer" + texto
+      W->>A: POST /consultations/:id/pareceres
+      A->>A: AuthGuard + assignee check (403 se não-responsável)
+      A->>DB: INSERT PARECER
+      A->>DB: UPDATE CONSULTATION SET status='CONCLUIDA'
+      A->>DB: INSERT STATUS_EVENT(EM_ANDAMENTO -> CONCLUIDA)
+      A->>WS: emit('parecer.created', {consultationId})
+      WS-->>SW: push event
+      A-->>W: 201 ParecerDto
+      SW-->>SW: toast "Você recebeu um parecer" + refresh
+
+# -----------------------------------------------------------------------------
+# 2.8 ADRs — stubs prontos para preenchimento (formato Nygard)
+# -----------------------------------------------------------------------------
+adrs:
+  - id: "ADR-0001"
+    title: "Stack Next.js + NestJS + Prisma + Postgres"
+    status: "Proposed"
+    context: "Desafio fullstack com prazo curto; exige justificativa de stack."
+    decision: "Adotar TypeScript end-to-end com Next.js (App Router) no front e NestJS no back."
+    consequences:
+      positive: ["DX consistente", "tipos compartilhados via OpenAPI", "DI nativa do Nest favorece DIP"]
+      negative: ["bundle JS no front", "curva inicial do Nest para quem vem de Express"]
+    alternatives_considered:
+      - { name: "Django + React", reason_rejected: "stack dupla (Py+TS), maior atrito de tipos compartilhados" }
+      - { name: "Rails + Hotwire", reason_rejected: "menos aderente ao requisito de WS/realtime granular" }
+  - id: "ADR-0002"
+    title: "Autenticação via JWT em cookie httpOnly"
+    status: "Proposed"
+    context: "Sessão por token (PDF §2.1); evitar XSS contra localStorage."
+    decision: "Cookie httpOnly + SameSite=Lax; refresh token rotacionado; CSRF token em requests mutantes."
+    consequences:
+      positive: ["resistente a XSS de roubo de token", "logout server-side trivial via cookie clear"]
+      negative: ["precisa de CSRF token", "CORS exige credentials:true"]
+    alternatives_considered:
+      - { name: "JWT em localStorage", reason_rejected: "XSS roubaria o token diretamente" }
+      - { name: "Sessão server-side com Redis", reason_rejected: "overhead infra para MVP" }
+  - id: "ADR-0003"
+    title: "Validação de IA atrás de porta (Hexagonal) com adapter substituível por env"
+    status: "Proposed"
+    context: "PDF §2.4 exige interface real, documentada e substituível via configuração."
+    decision: "DocumentClassifierProvider como porta TS; adapters Mock/OpenAI/HF; seleção via AI_PROVIDER."
+    consequences:
+      positive: ["testes determinísticos com Mock", "trocar provider sem alterar domínio", "auditoria persistida em AI_VALIDATION"]
+      negative: ["mais arquivos", "necessidade de versionar provider_version no log"]
+    alternatives_considered:
+      - { name: "Chamada direta no controller", reason_rejected: "viola DIP + impede swap por env" }
+  - id: "ADR-0004"
+    title: "Realtime via WebSocket com fallback SSE"
+    status: "Proposed"
+    context: "PDF §2.6 — notificar sem reload + status auto -> Concluída."
+    decision: "socket.io no servidor; cliente tenta WS, faz fallback automático a EventSource."
+    consequences:
+      positive: ["latência baixa", "API simples no front"]
+      negative: ["proxies podem bloquear upgrade", "necessário documentar fallback"]
+    alternatives_considered:
+      - { name: "Polling 5s", reason_rejected: "UX inferior + custo de servidor" }
+      - { name: "Apenas SSE", reason_rejected: "unidirecional limita evolução p/ chat futuro" }
+
+# -----------------------------------------------------------------------------
+# 2.9 CODE SNIPPETS — pontos de partida verificáveis (não código final)
+# -----------------------------------------------------------------------------
+code_snippets:
+  prisma_schema: |
+    // apps/api/prisma/schema.prisma
+    generator client { provider = "prisma-client-js" }
+    datasource db { provider = "postgresql" url = env("DATABASE_URL") }
+
+    enum Role        { SOLICITANTE ESPECIALISTA }
+    enum Specialty   { CARDIOLOGIA CIRURGIA_ROBOTICA ODONTOLOGIA DOENCAS_RARAS OXIGENOTERAPIA }
+    enum Status      { PENDENTE EM_ANDAMENTO CONCLUIDA CANCELADA }
+
+    model User {
+      id            String   @id @default(uuid())
+      email         String   @unique
+      passwordHash  String
+      role          Role
+      fullName      String
+      specialties   Specialty[]
+      createdAt     DateTime @default(now())
+      requested     Consultation[] @relation("requester")
+      assigned      Consultation[] @relation("assignee")
+      pareceres     Parecer[]
+    }
+    model Consultation {
+      id               String       @id @default(uuid())
+      requesterId      String
+      assigneeId       String?
+      patientLabel     String
+      patientBirthdate DateTime
+      specialty        Specialty
+      hypothesis       String
+      clinicalHistory  String
+      status           Status       @default(PENDENTE)
+      createdAt        DateTime     @default(now())
+      updatedAt        DateTime     @updatedAt
+      requester        User         @relation("requester", fields: [requesterId], references: [id])
+      assignee         User?        @relation("assignee",  fields: [assigneeId],  references: [id])
+      attachment       Attachment?
+      aiValidation     AiValidation?
+      pareceres        Parecer[]
+      statusEvents     StatusEvent[]
+      @@index([status, createdAt])
+      @@index([requesterId])
+      @@index([assigneeId])
+    }
+    model Attachment    { id String @id @default(uuid()) consultationId String @unique  s3Key String  mime String  sizeBytes Int  sha256 String  createdAt DateTime @default(now())  consultation Consultation @relation(fields: [consultationId], references: [id]) }
+    model AiValidation  { id String @id @default(uuid()) consultationId String @unique  score Float  thresholdApplied Float  provider String  providerVersion String  accepted Boolean  rawResponseJson Json  validatedAt DateTime @default(now())  consultation Consultation @relation(fields: [consultationId], references: [id]) }
+    model Parecer       { id String @id @default(uuid()) consultationId String  authorId String  content String  createdAt DateTime @default(now())  consultation Consultation @relation(fields: [consultationId], references: [id])  author User @relation(fields: [authorId], references: [id]) }
+    model StatusEvent   { id String @id @default(uuid()) consultationId String  fromStatus Status  toStatus Status  actorId String  reason String?  at DateTime @default(now())  consultation Consultation @relation(fields: [consultationId], references: [id]) }
+
+  docker_compose: |
+    # docker-compose.yml
+    version: "3.9"
+    services:
+      db:
+        image: postgres:16-alpine
+        environment:
+          POSTGRES_USER: rentai
+          POSTGRES_PASSWORD: rentai
+          POSTGRES_DB: rentai
+        ports: ["5432:5432"]
+        volumes: ["db-data:/var/lib/postgresql/data"]
+        healthcheck:
+          test: ["CMD", "pg_isready", "-U", "rentai"]
+          interval: 5s
+      minio:
+        image: minio/minio:latest
+        command: server /data --console-address ":9001"
+        environment: { MINIO_ROOT_USER: minio, MINIO_ROOT_PASSWORD: minio12345 }
+        ports: ["9000:9000", "9001:9001"]
+        volumes: ["minio-data:/data"]
+      api:
+        build: ./apps/api
+        env_file: .env
+        depends_on:
+          db: { condition: service_healthy }
+          minio: { condition: service_started }
+        ports: ["3001:3001"]
+      web:
+        build: ./apps/web
+        env_file: .env
+        depends_on: [api]
+        ports: ["3000:3000"]
+    volumes: { db-data: {}, minio-data: {} }
+
+  github_actions_ci: |
+    # .github/workflows/ci.yml
+    name: ci
+    on: { pull_request: {}, push: { branches: [main] } }
+    jobs:
+      build:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - uses: pnpm/action-setup@v3
+            with: { version: 9 }
+          - uses: actions/setup-node@v4
+            with: { node-version: 20, cache: pnpm }
+          - run: pnpm install --frozen-lockfile
+          - run: pnpm -r lint
+          - run: pnpm -r typecheck
+          - run: pnpm -r test
+          - run: pnpm --filter api openapi:diff   # bloqueia PR em breaking
+          - run: pnpm -r build
+
+# -----------------------------------------------------------------------------
+# 3. TIMELINE & MARCOS (estilo refactor_milestones.yaml)
+# -----------------------------------------------------------------------------
+milestones:
+  legend:
+    tier: "S+ (bloqueador da entrega) > S > A+ > A > B > C"
+    effort: "S (1-4h) | M (4-12h) | L (1-3d) | XL (3d+)"
+  M0_spec_and_contracts:
+    tier: "S+"
+    effort: "M"
+    owner: [tech_lead_architect, backend_engineer]
+    deliverables:
+      - "OpenAPI 3.1 inicial (auth, teleconsultas, upload, pareceres)"
+      - "ADR-001 stack | ADR-002 auth | ADR-003 IA-adapter | ADR-004 realtime"
+      - "Diagrama C4: Contexto + Containers (Mermaid)"
+      - "Schema do banco (ERD)"
+  M1_skeleton_and_auth:
+    tier: "S+"
+    effort: "M"
+    owner: [backend_engineer, devops_engineer]
+    deliverables:
+      - "docker-compose up — sobe tudo do zero"
+      - "endpoints /auth/register, /auth/login, /me"
+      - "RBAC middleware (Solicitante | Especialista)"
+  M2_consultations_crud:
+    tier: "S"
+    effort: "M"
+    owner: [backend_engineer, frontend_engineer]
+    deliverables:
+      - "CRUD de teleconsultas com filtros e busca"
+      - "Dashboard com paginação"
+  M3_ai_validation:
+    tier: "S+"
+    effort: "M"
+    owner: [ai_ml_engineer, backend_engineer]
+    deliverables:
+      - "Porta DocumentClassifierProvider"
+      - "Adapter Mock + Adapter External (env-driven)"
+      - "Threshold env-driven com mensagem + score na rejeição"
+      - "Persistência de {score, provider, threshold, timestamp}"
+  M4_detail_and_pareceres:
+    tier: "S"
+    effort: "M"
+    owner: [frontend_engineer, backend_engineer]
+    deliverables:
+      - "Tela de detalhes com timeline de status"
+      - "POST /parecer (só Especialista responsável)"
+      - "Export PDF do resumo"
+  M5_realtime:
+    tier: "S"
+    effort: "S"
+    owner: [backend_engineer, frontend_engineer]
+    deliverables:
+      - "WebSocket/SSE notificando Solicitante on parecer"
+      - "Status -> Concluída automático"
+  M6_quality_and_docs:
+    tier: "S+"
+    effort: "M"
+    owner: [qa_engineer, technical_writer, security_engineer]
+    deliverables:
+      - "Cobertura BDD dos fluxos críticos"
+      - "README completo (6 seções obrigatórias)"
+      - "Security review (OWASP Top 10 checklist)"
+      - "Seção 'Ferramentas de IA utilizadas' redigida"
+
+# -----------------------------------------------------------------------------
+# 3.1 ACCEPTANCE CRITERIA POR MILESTONE (medível, auditável)
+# -----------------------------------------------------------------------------
+acceptance_criteria:
+  M0:
+    - "openapi.yaml valida em redocly/spectral sem erros"
+    - "Existe ADR-0001..0004 com Status, Context, Decision, Consequences"
+    - "Diagramas C4 (Context + Containers) renderizam em mermaid.live"
+    - "ERD renderizado e linkado no README"
+  M1:
+    - "POST /auth/register cria usuário e retorna 201"
+    - "POST /auth/login com credencial válida seta cookie HttpOnly + retorna 200"
+    - "Acesso a /dashboard sem cookie -> 401"
+    - "Solicitante NÃO acessa rotas exclusivas de Especialista (403)"
+    - "docker compose up sobe api+web+db+minio sem intervenção manual"
+  M2:
+    - "GET /consultations retorna 20 itens paginados com sort por createdAt desc"
+    - "Filtro status=PENDENTE + from/to retornam só itens no intervalo"
+    - "Busca q='ABC' bate em patient_label OU especialidade"
+    - "Solicitante vê só suas consultas; Especialista vê pendentes + suas atribuídas"
+  M3:
+    - "AI_PROVIDER=mock -> score determinístico por sha256"
+    - "score>=threshold -> 200 + AI_VALIDATION accepted=true persistido"
+    - "score<threshold -> 422 com {score, threshold, message contendo score}"
+    - "Trocar AI_PROVIDER no .env não exige rebuild da imagem (re-up basta)"
+    - "Timeout do provedor -> 503 + AI_VALIDATION provider='error'"
+  M4:
+    - "Tela de detalhes mostra histórico de STATUS_EVENT em ordem cronológica"
+    - "Botão 'Registrar Parecer' visível apenas para assignee"
+    - "POST parecer por não-assignee retorna 403"
+    - "GET /consultations/:id/pdf retorna application/pdf válido (curl + file)"
+  M5:
+    - "Solicitante recebe evento WS 'parecer.created' < 2s após POST do especialista"
+    - "Status muda para CONCLUIDA atomicamente com a criação do parecer (transação)"
+    - "Cliente Web reconecta WS após queda transiente sem reload"
+    - "Fallback SSE ativa quando WS upgrade falha"
+  M6:
+    - "Cobertura BDD: 4 features × cenários críticos verdes em CI"
+    - "README contém as 6 seções exigidas pelo PDF, na ordem"
+    - "Seção 'Ferramentas de IA utilizadas' presente com tabela + avaliação honesta"
+    - "OWASP Top 10 mapeado em docs/threat-model.md com controle por item"
+    - "Repositório público + README renderiza bem no GitHub/GitLab"
+
+# -----------------------------------------------------------------------------
+# 4. EQUIPE COMPLETA — BRAIN PACKS POR PAPEL
+# -----------------------------------------------------------------------------
+# Cada membro carrega seus YAMLs como contexto durável antes de operar.
+# Os caminhos são relativos a {{meta.brain_root}}.
+# -----------------------------------------------------------------------------
+team:
+
+  tech_lead_architect:
+    role: "Tech Lead / Principal Engineer (L7/L8)"
+    headcount: 1
+    responsibilities:
+      - "Define stack, contratos, ADRs, diagrama C4"
+      - "Aprova trade-offs e revisa PRs estruturais"
+      - "Garante que decisões fiquem documentadas no README"
+    primary_artifacts: [ADRs, C4_context, C4_containers, OpenAPI_spec]
+    brain_pack:
+      - path: "v5_0_compact_software_engineer_principles.yaml"
+        why: "OWASP, DDIA, fitness functions, ADRs/RFCs, evolutionary architecture"
+      - path: "architecture.yaml"
+        why: "Template de SOT registry + módulo-map (adaptar de Defold para web)"
+      - path: "decision_engine.yaml"
+        why: "Stack de camadas: knowledge > cognitive > execution"
+      - path: "software_engineer_codebase_principles.yaml"
+        why: "Quality attributes (maintainability, scalability, security)"
+      - path: "v1_0_solone_principal_coding_playbook.yaml"
+        why: "Estrutura de playbook L8 (trade-offs explícitos, risk ladder)"
+
+  project_manager:
+    role: "Project Manager / Agile Lead"
+    headcount: 1
+    responsibilities:
+      - "Sequencia milestones M0..M6, mantém priorização por tier"
+      - "Roda dailies curtas; retros de 5 min com 1 ação durável"
+      - "Garante entrega antecipada (bônus do edital)"
+    primary_artifacts: [backlog, burndown, retro_log]
+    brain_pack:
+      - path: "v1_0_principal_pm_agile_solone.yaml"
+        why: "Scrum/Kanban/XP + tiering S+/S/A+/A/B/C obrigatório em toda task"
+      - path: "principal_backlog_survey.yaml"
+        why: "Template de survey/priorização de backlog"
+      - path: "refactor_milestones.yaml"
+        why: "Padrão de milestones priorizados independentemente shippable"
+      - path: "bugfix_milestones.yaml"
+        why: "Padrão de catálogo de bugs com severidade"
+
+  backend_engineer:
+    role: "Backend Engineer (Fullstack-leaning)"
+    headcount: 1
+    responsibilities:
+      - "API NestJS, schema Prisma, RBAC, JWT, upload, persistência de validação"
+      - "Implementa porta DocumentClassifierProvider"
+      - "Eventos WebSocket/SSE on parecer"
+    primary_artifacts: [api_modules, prisma_schema, openapi_yaml, auth_guards]
+    brain_pack:
+      - path: "v5_0_compact_software_engineer_principles.yaml"
+        why: "SRP/DIP/ISP, security-by-default, API design patterns"
+      - path: "software_engineer_logic_principles.yaml"
+        why: "SOLID, DRY/AHA, KISS — base"
+      - path: "software_engineer_codebase_principles.yaml"
+        why: "Atributos de qualidade — latency, durability, robustness"
+      - path: "decision_engine.yaml"
+        why: "Onde execution_layer entra em jogo"
+
+  ai_ml_engineer:
+    role: "AI/ML Engineer"
+    headcount: 1
+    responsibilities:
+      - "Define contrato do classificador documental clínico"
+      - "Implementa Mock + 1 adapter real (OpenAI Vision ou HF)"
+      - "Documenta como trocar provider via env var no README"
+      - "Define threshold default e justifica no ADR-003"
+    primary_artifacts: [classifier_port_ts, mock_adapter, external_adapter, ADR-003]
+    brain_pack:
+      - path: "v5_0_compact_software_engineer_principles.yaml"
+        why: "Seções data_engineering + security + boundaries"
+      - path: "software_engineer_logic_principles.yaml"
+        why: "DIP — depender da abstração, não do provider concreto"
+      - path: "architecture.yaml"
+        why: "Modelo de SOT registry para registrar o contrato como SOT"
+
+  frontend_engineer:
+    role: "Frontend Engineer"
+    headcount: 1
+    responsibilities:
+      - "Next.js: páginas auth, dashboard, formulário, detalhes"
+      - "React Query + WebSocket/SSE client"
+      - "Export PDF do resumo, feedback de score na rejeição"
+    primary_artifacts: [pages, components, hooks, e2e_smoke_tests]
+    brain_pack:
+      - path: "v5_0_compact_software_engineer_principles.yaml"
+        why: "Naming, small functions, SRP em componentes React"
+      - path: "v3_ui_ux.yaml"
+        why: "Persona ICT6 + heurísticas de UX aplicadas a SaaS"
+      - path: "v3_1_book_knowledge_base.yaml"
+        why: "Referências canônicas de UI/UX (Norman, Krug, Cooper)"
+      - path: "software_engineer_codebase_principles.yaml"
+        why: "Quality attributes voltados ao runtime do browser"
+
+  ui_ux_designer:
+    role: "UI/UX Designer (ICT6 persona)"
+    headcount: 1
+    responsibilities:
+      - "Fluxos: cadastro, dashboard, criação, detalhes, parecer"
+      - "Estados de erro do upload (score baixo) com mensagem clara"
+      - "Acessibilidade AA (telessaúde pública)"
+    primary_artifacts: [user_flows, low_fi_mocks, error_state_specs, a11y_checklist]
+    brain_pack:
+      - path: "v3_ui_ux.yaml"
+        why: "Framework UX completo + persona ICT6 obrigatória"
+      - path: "v3_1_book_knowledge_base.yaml"
+        why: "Base bibliográfica por tier S+/S/A+/A"
+      - path: "v1_0_principal_uiux_defold_solone.yaml"
+        why: "Padrão de playbook de UI/UX principal (adaptar do mobile-game para web)"
+
+  qa_engineer:
+    role: "QA / Test Engineer"
+    headcount: 1
+    responsibilities:
+      - "Plano de testes BDD para fluxos críticos (upload, parecer, RBAC)"
+      - "Testes de contrato contra OpenAPI"
+      - "Cobertura mínima do happy-path + caminhos de rejeição"
+    primary_artifacts: [gherkin_features, contract_tests, e2e_playwright]
+    brain_pack:
+      - path: "v5_0_compact_software_engineer_principles.yaml"
+        why: "Seção testing & error handling (S+ tier)"
+      - path: "software_engineer_logic_principles.yaml"
+        why: "Princípios para priorizar o que testar primeiro"
+      - path: "bugfix_milestones.yaml"
+        why: "Catalogar achados como milestones com severidade"
+
+  devops_engineer:
+    role: "DevOps / Platform"
+    headcount: 1
+    responsibilities:
+      - "docker-compose, GitHub Actions, secrets management"
+      - "Subir ambiente do zero em 1 comando (req. do README)"
+      - "Pipeline de openapi-diff em PR"
+    primary_artifacts: [docker_compose_yml, github_workflows, env_examples]
+    brain_pack:
+      - path: "v5_0_compact_software_engineer_principles.yaml"
+        why: "Accelerate/DORA, CI/CD, IaC, observabilidade"
+      - path: "software_engineer_codebase_principles.yaml"
+        why: "Availability, recoverability, durability"
+      - path: "architecture.yaml"
+        why: "Padrão de quick_reference + hot paths"
+
+  security_engineer:
+    role: "Security Engineer"
+    headcount: 1
+    responsibilities:
+      - "Threat model do upload e do JWT"
+      - "OWASP Top 10 checklist no README"
+      - "Validação de MIME, antivírus stub, rate-limiting, RBAC tests"
+    primary_artifacts: [threat_model_md, owasp_checklist, security_tests]
+    brain_pack:
+      - path: "v5_0_compact_software_engineer_principles.yaml"
+        why: "Seção security_engineering: OWASP, threat modeling, secure-by-default"
+      - path: "software_engineer_codebase_principles.yaml"
+        why: "Reliability + robustness contra entradas hostis"
+
+  technical_writer:
+    role: "Technical Writer"
+    headcount: 1
+    responsibilities:
+      - "README final com as 6 seções exigidas pelo PDF"
+      - "Seção 'Ferramentas de IA utilizadas' (OBRIGATÓRIA)"
+      - "Renderização do C4 + ADRs como anexos"
+    primary_artifacts: [README_md, ADRs_index, ia_usage_section]
+    brain_pack:
+      - path: "v3_ui_ux.yaml"
+        why: "Clareza de escrita e hierarquia visual da documentação"
+      - path: "v3_1_book_knowledge_base.yaml"
+        why: "Apoio a escolhas de tom/voz baseadas em literatura UX"
+      - path: "v1_0_principal_pm_agile_solone.yaml"
+        why: "Linguagem de tiering replicada na priorização do README"
+
+# -----------------------------------------------------------------------------
+# 5. RACI RESUMIDO (linhas = entregáveis; R=Responsible, A=Accountable)
+# -----------------------------------------------------------------------------
+raci:
+  ADRs:                  { R: tech_lead_architect, A: tech_lead_architect, C: [backend_engineer, ai_ml_engineer, security_engineer], I: all }
+  OpenAPI_spec:          { R: backend_engineer,    A: tech_lead_architect, C: [frontend_engineer, qa_engineer], I: all }
+  C4_diagrams:           { R: tech_lead_architect, A: tech_lead_architect, C: [devops_engineer], I: all }
+  AI_provider_contract:  { R: ai_ml_engineer,      A: tech_lead_architect, C: [backend_engineer, security_engineer], I: all }
+  Auth_RBAC:             { R: backend_engineer,    A: security_engineer,   C: [tech_lead_architect], I: [frontend_engineer, qa_engineer] }
+  Dashboard_UI:          { R: frontend_engineer,   A: ui_ux_designer,      C: [qa_engineer], I: [tech_lead_architect] }
+  Realtime:              { R: backend_engineer,    A: tech_lead_architect, C: [frontend_engineer], I: [qa_engineer] }
+  PDF_export:            { R: frontend_engineer,   A: ui_ux_designer,      C: [technical_writer], I: [] }
+  CI_CD:                 { R: devops_engineer,     A: tech_lead_architect, C: [qa_engineer], I: all }
+  README_and_IA_section: { R: technical_writer,    A: tech_lead_architect, C: [project_manager, all], I: all }
+  Test_strategy:         { R: qa_engineer,         A: tech_lead_architect, C: [backend_engineer, frontend_engineer], I: all }
+  Threat_model:          { R: security_engineer,   A: tech_lead_architect, C: [backend_engineer, ai_ml_engineer], I: all }
+
+# -----------------------------------------------------------------------------
+# 5.1 GHERKIN — CENÁRIOS BDD DOS FLUXOS CRÍTICOS
+# -----------------------------------------------------------------------------
+gherkin_scenarios:
+  feature_auth_rbac: |
+    Feature: Controle de acesso por perfil
+      Scenario: Solicitante vê botão Nova Teleconsultoria
+        Given um usuário autenticado com perfil "SOLICITANTE"
+        When acessa "/dashboard"
+        Then vê o botão "Nova Teleconsultoria"
+
+      Scenario: Especialista NÃO vê botão Nova Teleconsultoria
+        Given um usuário autenticado com perfil "ESPECIALISTA"
+        When acessa "/dashboard"
+        Then não vê o botão "Nova Teleconsultoria"
+
+      Scenario: Não autenticado é redirecionado
+        Given um visitante sem sessão
+        When acessa "/dashboard"
+        Then recebe 302 para "/login"
+
+  feature_upload_ai_validation: |
+    Feature: Validação inteligente de documento
+      Background:
+        Given AI_PROVIDER="mock" e AI_VALIDATION_THRESHOLD="0.7"
+        And usuário autenticado como SOLICITANTE
+
+      Scenario: Documento legítimo é aceito
+        Given um PDF cujo mock retorna score 0.95
+        When envio POST /uploads/validate
+        Then a resposta é 200
+        And o JSON contém score=0.95 provider="mock" accepted=true
+        And um registro AI_VALIDATION é persistido com threshold_applied=0.7
+
+      Scenario: Documento suspeito é rejeitado com score
+        Given um PDF cujo mock retorna score 0.4
+        When envio POST /uploads/validate
+        Then a resposta é 422
+        And o JSON contém score=0.4 threshold=0.7 message contendo "0.4"
+        And um registro AI_VALIDATION é persistido com accepted=false
+
+      Scenario: Falha do provedor externo retorna 503
+        Given AI_PROVIDER="openai" e o provedor está fora do ar
+        When envio POST /uploads/validate
+        Then a resposta é 503
+        And um registro AI_VALIDATION é persistido com provider="error"
+
+  feature_parecer_and_realtime: |
+    Feature: Registro de parecer + notificação realtime
+      Scenario: Especialista responsável registra parecer e Solicitante é notificado
+        Given consulta C com status "EM_ANDAMENTO" e assignee=Esp1
+        And Esp1 autenticado e WS conectado pelo Solicitante S1
+        When Esp1 envia POST /consultations/C/pareceres com texto válido
+        Then a resposta é 201
+        And o status da consulta C passa para "CONCLUIDA"
+        And S1 recebe pelo WS evento "parecer.created" com {consultationId: C}
+
+      Scenario: Não-responsável não pode registrar parecer
+        Given consulta C com assignee=Esp1
+        And Esp2 autenticado (não é assignee)
+        When Esp2 envia POST /consultations/C/pareceres
+        Then a resposta é 403
+
+  feature_filters_search: |
+    Feature: Busca e filtros do dashboard
+      Scenario: Filtra por status e intervalo de datas
+        Given existem 3 consultas (1 PENDENTE em 2026-05-10, 1 CONCLUIDA em 2026-05-15, 1 PENDENTE em 2026-05-20)
+        When acesso /consultations?status=PENDENTE&from=2026-05-09&to=2026-05-11
+        Then recebo 1 resultado
+
+      Scenario: Busca por nome do paciente
+        Given uma consulta cujo patient_label é "M.S.A."
+        When acesso /consultations?q=M.S.A.
+        Then recebo 1 resultado
+
+# -----------------------------------------------------------------------------
+# 5.1b CATÁLOGO DE RESPOSTAS DE ERRO (shape padrão + códigos)
+# -----------------------------------------------------------------------------
+error_response_catalog:
+  shape: |
+    {
+      "error":     "snake_case_machine_code",
+      "message":   "frase humana para o usuário (pt-BR)",
+      "details":   { ... opcional, detalhes estruturados ... },
+      "requestId": "uuid para correlação com logs"
+    }
+  codes:
+    - { http: 400, error: "validation_failed",       when: "DTO inválido", details: "campos com mensagem por campo" }
+    - { http: 401, error: "unauthenticated",         when: "Sem cookie/JWT ou expirado" }
+    - { http: 401, error: "invalid_credentials",     when: "Login com senha errada" }
+    - { http: 403, error: "forbidden_role",          when: "Perfil não autoriza a rota" }
+    - { http: 403, error: "not_assignee",            when: "Especialista tenta agir sobre consulta de outro" }
+    - { http: 404, error: "not_found",               when: "ID inexistente ou sem visibilidade" }
+    - { http: 409, error: "status_transition_invalid", when: "Tentativa de transição não permitida na máquina de estados" }
+    - { http: 415, error: "unsupported_media",       when: "Upload não é PDF/PNG/JPEG" }
+    - { http: 422, error: "ai_rejected",             when: "score < threshold", details: "{score, threshold}" }
+    - { http: 422, error: "file_too_large",          when: "size > 10MB" }
+    - { http: 429, error: "rate_limited",            when: "rate-limit por IP/usuário excedido" }
+    - { http: 503, error: "ai_unavailable",          when: "Provedor de IA indisponível / timeout" }
+    - { http: 503, error: "storage_unavailable",     when: "MinIO/S3 indisponível" }
+  guarantees:
+    - "Mensagem nunca expõe stack trace nem segredo (helmet + filter dedicado)"
+    - "requestId está no header X-Request-Id E no body de erro"
+    - "Códigos são estáveis (parte do contrato OpenAPI) — não renomear sem ADR"
+
+# -----------------------------------------------------------------------------
+# 5.1c TELEMETRY EVENTS (nomes + payload mínimo)
+# -----------------------------------------------------------------------------
+telemetry_events:
+  schema_note: "Todos os eventos carregam {ts, requestId, actorId?, actorRole?}"
+  events:
+    - { name: "auth.login.succeeded",      payload: "{}" }
+    - { name: "auth.login.failed",         payload: "{reason: 'invalid_credentials'|'rate_limited'|'unknown'}" }
+    - { name: "consultation.created",      payload: "{consultationId, specialty}" }
+    - { name: "consultation.status_changed", payload: "{consultationId, from, to}" }
+    - { name: "upload.received",           payload: "{mime, sizeBytes}" }
+    - { name: "upload.validated",          payload: "{accepted, score, threshold, provider, latencyMs}" }
+    - { name: "upload.rejected_ai",        payload: "{score, threshold, provider}" }
+    - { name: "upload.rejected_guard",     payload: "{reason: 'mime'|'size'}" }
+    - { name: "parecer.created",           payload: "{consultationId, parecerId}" }
+    - { name: "ws.connected",              payload: "{userId}" }
+    - { name: "ws.disconnected",           payload: "{userId, reason}" }
+    - { name: "pdf.exported",              payload: "{consultationId, sizeBytes}" }
+  privacy_note: "Eventos NÃO carregam conteúdo clínico, hipótese diagnóstica ou bytes do arquivo."
+
+# -----------------------------------------------------------------------------
+# 5.1d ACESSIBILIDADE — WCAG 2.1 AA aplicado às telas do MVP
+# -----------------------------------------------------------------------------
+a11y_checklist:
+  perceivable:
+    - "Contraste mínimo 4.5:1 para texto (verificar com axe-core no CI)"
+    - "Toda imagem clinicamente relevante tem alt text (uploads exibidos)"
+    - "Score de rejeição IA anunciado em region role=alert (não apenas cor)"
+  operable:
+    - "Toda interação acessível por teclado (Tab/Shift+Tab/Enter)"
+    - "Skip-link 'Pular para conteúdo' na primeira posição do tab order"
+    - "Focus visível em todos os controles (sem outline:none global)"
+    - "Dropzone de upload tem fallback botão 'Selecionar arquivo'"
+  understandable:
+    - "Labels associados (label[for=id]) em todos os campos do formulário"
+    - "Mensagens de erro com texto explícito + aria-describedby no campo"
+    - "Idioma do documento: <html lang=\"pt-BR\">"
+  robust:
+    - "Componentes shadcn passam axe-core sem violations no CI"
+    - "Toast realtime usa aria-live=polite para não interromper screen-reader"
+  testing:
+    - "axe-core/playwright roda em cada PR"
+    - "Manual: navegar /new e /detail só com teclado antes de M6"
+
+# -----------------------------------------------------------------------------
+# 5.2 OWASP TOP 10 (2021) — MAPEAMENTO ESPECÍFICO DESTE APP
+# -----------------------------------------------------------------------------
+owasp_mapping:
+  A01_broken_access_control:
+    risk:    "Usuário sem perfil correto acessa rotas restritas"
+    control: "Guard JWT + RoleGuard + ownership check (assignee_id) em todas as rotas relevantes"
+    test:    "feature_auth_rbac + e2e 403 para não-responsável"
+  A02_cryptographic_failures:
+    risk:    "Token interceptado / senha em texto claro"
+    control: "bcrypt(rounds=12), HTTPS obrigatório em prod, cookie Secure+HttpOnly+SameSite"
+  A03_injection:
+    risk:    "SQLi / XSS em campos clínicos"
+    control: "Prisma (parametrizado), DOMPurify no front, CSP estrita, validação Zod/class-validator em DTO"
+  A04_insecure_design:
+    risk:    "Threshold do AI fixo no código permite by-pass"
+    control: "Threshold via env + ADR-0003 + auditoria persistida em AI_VALIDATION"
+  A05_security_misconfiguration:
+    risk:    "CORS *, headers permissivos, errors verbosos"
+    control: "helmet, CORS allowlist, error filter que sanitiza, NODE_ENV=production no build prod"
+  A06_vulnerable_components:
+    risk:    "Dep com CVE conhecido"
+    control: "npm audit no CI + dependabot + lockfile commitado"
+  A07_auth_failures:
+    risk:    "Brute force / credential stuffing"
+    control: "Rate limit em /auth/login (5/min/IP), lockout suave, logging de tentativas"
+  A08_software_data_integrity:
+    risk:    "Upload modificado entre cliente e validação"
+    control: "sha256 do arquivo persistido em ATTACHMENT; raw_response_json em AI_VALIDATION p/ auditoria"
+  A09_logging_monitoring:
+    risk:    "Sem rastreabilidade de quem fez o quê"
+    control: "Audit log de login, status_event, parecer; correlation id por request"
+  A10_ssrf:
+    risk:    "Provedor de IA chamado com URL fornecida pelo usuário"
+    control: "Sem upload por URL — apenas multipart; allowlist de hosts para adapters externos"
+
+# -----------------------------------------------------------------------------
+# 5.3 OBSERVABILIDADE — logs, métricas, traces
+# -----------------------------------------------------------------------------
+observability_plan:
+  logging:
+    lib: "pino (json estruturado)"
+    correlation_id: "x-request-id propagado para todos os logs e respostas"
+    redaction: "campos sensíveis (passwords, tokens, conteúdo clínico) redatados no log"
+  metrics_to_track:
+    - "ai.classify.latency_ms (histogram, label=provider)"
+    - "ai.classify.score (histogram, label=provider, label=accepted)"
+    - "ai.classify.rejection_rate (counter, label=provider)"
+    - "auth.login.failures (counter, label=reason)"
+    - "consultation.status_transition (counter, label=from, label=to)"
+    - "http.requests (counter, label=route, label=status)"
+  traces:
+    optional: "OpenTelemetry SDK; export OTLP via OTEL_EXPORTER_OTLP_ENDPOINT (opt-in)"
+  health_endpoint: "GET /health retorna {status, deps:{db, s3, ai}} — base p/ k8s readiness/liveness"
+  what_NOT_to_log:
+    - "Conteúdo do PDF/imagem em si"
+    - "Hipótese diagnóstica / história clínica completas (PII clínico)"
+    - "JWT tokens, cookies, hashes de senha"
+
+# -----------------------------------------------------------------------------
+# 5.4 SOT REGISTRY (Single Source of Truth — herdado de architecture.yaml)
+# -----------------------------------------------------------------------------
+sot_registry:
+  api_contract:        "apps/api/openapi.yaml"
+  data_schema:         "apps/api/prisma/schema.prisma"
+  status_state_machine: "este arquivo, seção status_state_machine"
+  ai_provider_contract: "apps/api/src/ai/classifier.port.ts"
+  env_variables:       ".env.example"
+  ui_design_tokens:    "apps/web/tailwind.config.ts"
+  build_version:       "package.json (raiz) — bump via scripts/bump-version.sh"
+  decisions_log:       "docs/adr/"
+  threat_model:        "docs/threat-model.md"
+  drift_check_script:  "scripts/openapi-diff.sh (CI bloqueia PR em breaking change)"
+
+# -----------------------------------------------------------------------------
+# 5.5 PERFORMANCE BUDGETS
+# -----------------------------------------------------------------------------
+performance_budgets:
+  api:
+    p95_dashboard_list_ms: 250
+    p95_consultation_detail_ms: 200
+    p95_upload_validate_ms_mock: 100
+    p95_upload_validate_ms_external: 3000
+    max_payload_upload_mb: 10
+  web:
+    initial_js_kb_gz: 200
+    largest_contentful_paint_ms: 2500
+    interaction_to_next_paint_ms: 200
+  ai:
+    timeout_ms: 8000
+    retry_policy: "1 retry com jitter 250-750ms; depois 503"
+    circuit_breaker: "abre após 3 falhas em 60s; half-open após 30s"
+
+# -----------------------------------------------------------------------------
+# 5.6 ANTI-PATTERNS A EVITAR (gallery)
+# -----------------------------------------------------------------------------
+anti_patterns:
+  - id: "AP-01"
+    name: "Validação de IA fake no cliente"
+    smell: "Front 'valida' o PDF e nunca chama o backend"
+    fix:   "Validação SEMPRE server-side; o cliente apenas exibe resultado"
+  - id: "AP-02"
+    name: "Threshold hardcoded"
+    smell: "if (score < 0.7) ..."
+    fix:   "Ler de config / env; expor em AI_VALIDATION.threshold_applied"
+  - id: "AP-03"
+    name: "Status mutado direto sem STATUS_EVENT"
+    smell: "consultation.status = 'CONCLUIDA' sem registrar transição"
+    fix:   "Toda transição passa por método de domínio que persiste STATUS_EVENT"
+  - id: "AP-04"
+    name: "Especialista identificado por especialidade no banco"
+    smell: "user.specialty: string única"
+    fix:   "specialties: string[] — um médico pode atender múltiplas"
+  - id: "AP-05"
+    name: "JWT em localStorage 'porque é mais fácil'"
+    smell: "localStorage.setItem('token', ...)"
+    fix:   "Cookie httpOnly + SameSite=Lax — ADR-0002"
+  - id: "AP-06"
+    name: "Acoplamento ao provider de IA no controller"
+    smell: "controller importa OpenAIClient direto"
+    fix:   "Injeção via porta DocumentClassifierProvider (DIP)"
+  - id: "AP-07"
+    name: "PDF do resumo gerado no cliente sem dados oficiais"
+    smell: "jsPDF preenche com state local que pode estar stale"
+    fix:   "Endpoint server-side GET /consultations/:id/pdf retorna binário canônico"
+  - id: "AP-08"
+    name: "WS sem fallback"
+    smell: "App quebra atrás de proxy corporativo"
+    fix:   "Fallback automático para SSE; documentar no README"
+
+# -----------------------------------------------------------------------------
+# 5.7 CODE REVIEW CHECKLIST (PRs)
+# -----------------------------------------------------------------------------
+code_review_checklist:
+  contract:
+    - "Endpoint adicionado/alterado tem entrada no openapi.yaml correspondente?"
+    - "Mudança breaking? Se sim, há nota no PR + bump major?"
+  domain:
+    - "Toda transição de status passa por STATUS_EVENT?"
+    - "DTOs validados (class-validator/Zod) com mensagens claras?"
+  security:
+    - "Rota nova tem AuthGuard + RoleGuard apropriados?"
+    - "Logs não vazam PII clínico nem tokens?"
+    - "Inputs externos sanitizados?"
+  ai_layer:
+    - "Nenhum import de provider concreto fora de apps/api/src/ai/*?"
+    - "Nova chamada à IA persiste AI_VALIDATION (mesmo em falha)?"
+  tests:
+    - "Há cenário Gherkin / e2e para o caminho feliz?"
+    - "Há cenário para o caminho de erro (incluindo rejeição IA)?"
+  docs:
+    - "Se a decisão é não-óbvia, há ADR ou atualização do existente?"
+    - "README atualizado se mudou setup / env / fluxo?"
+
+# -----------------------------------------------------------------------------
+# 5.8 DEFINITION OF READY (DoR) — task entra no sprint?
+# -----------------------------------------------------------------------------
+definition_of_ready:
+  - "Tier S+/S/A+/A/B/C atribuído"
+  - "Critérios de aceite escritos (formato Given/When/Then quando aplicável)"
+  - "Dependências externas (env, provider, dado) identificadas"
+  - "Impacto em OpenAPI/Prisma/UI mapeado"
+  - "Owner único definido (R do RACI)"
+
+# -----------------------------------------------------------------------------
+# 6. RISCOS E TRADE-OFFS (documentar no README)
+# -----------------------------------------------------------------------------
+risks_and_tradeoffs:
+  - id: R-01
+    risk: "Adapter de IA real adiciona custo/latência e dependência externa"
+    mitigation: "Default = MockClassifier; provider trocável via env (ADR-003)"
+  - id: R-02
+    risk: "WebSocket atrás de proxy/CDN pode falhar em produção"
+    mitigation: "Fallback automático para SSE; documentar no README"
+  - id: R-03
+    risk: "JWT em localStorage vulnerável a XSS"
+    mitigation: "httpOnly cookie + SameSite=Lax + CSRF token"
+  - id: R-04
+    risk: "Upload sem antivírus em produção é inaceitável"
+    mitigation: "Stub de scan + nota explícita em 'Limitações conhecidas'"
+  - id: R-05
+    risk: "Threshold mal calibrado rejeita documentos legítimos"
+    mitigation: "Env var documentada + log do score retornado em toda decisão"
+
+# -----------------------------------------------------------------------------
+# 7. DEFINITION OF DONE (DoD) GLOBAL
+# -----------------------------------------------------------------------------
+definition_of_done:
+  - "docker-compose up sobe ambiente completo do zero"
+  - "Todas as rotas obrigatórias do PDF implementadas"
+  - "OpenAPI rendered e linkado no README"
+  - "ADRs 001..004 escritos e linkados"
+  - "Diagrama C4 (Contexto + Containers) renderizado"
+  - "Cobertura BDD dos fluxos críticos passando em CI"
+  - "Seção 'Ferramentas de IA utilizadas' presente (sem ela, desclassifica)"
+  - "Repositório público no GitHub/GitLab com README final"
+  - "E-mail enviado para selecao.rentai@lavid.ufpb.br no formato exigido"
+
+# -----------------------------------------------------------------------------
+# 8. TEMPLATE — Seção "Ferramentas de IA utilizadas" para o README
+#    OBRIGATÓRIA pelo edital. Sem ela a entrega é desclassificada.
+# -----------------------------------------------------------------------------
+readme_ia_section_template: |
+  ## Ferramentas de IA utilizadas
+
+  ### Quais ferramentas
+  - **Claude Code (Anthropic)** — assistente principal de desenvolvimento.
+  - **ChatGPT (GPT-5)** — segunda opinião em ADRs e revisão de prompts.
+  - **GitHub Copilot** — autocomplete inline durante codificação.
+  - *(se aplicável)* **Cursor / Windsurf / Gemini** — ...
+
+  ### Onde cada uma atuou
+  | Ferramenta      | Geração | Revisão | Documentação | Testes | Arquitetura |
+  |-----------------|:------: |:------: |:------------:|:------:|:-----------:|
+  | Claude Code     |   X     |   X     |     X        |   X    |     X       |
+  | ChatGPT         |         |   X     |     X        |        |     X       |
+  | GitHub Copilot  |   X     |         |              |        |             |
+
+  ### Como a IA foi orientada
+  - **Brain-pack durável**: arquivos `LLM_BRAIN/*.yaml` (princípios L7/L8, UX ICT6,
+    PM ágil, decision engine) carregados como memória no início de cada sessão.
+  - **Spec-first**: OpenAPI e ADRs escritos *antes* do código; prompts pediam
+    implementação fiel ao contrato, com rejeição de soluções que divergissem.
+  - **Tiering obrigatório**: toda task carregava tier S+/S/A+/A/B/C; a IA
+    recusava executar plano sem priorização explícita.
+  - **Persona ICT6** para decisões de UI/UX (taste como restrição de engenharia).
+
+  ### Avaliação honesta
+  - **O que funcionou**: geração de boilerplate NestJS/Prisma, redação de ADRs,
+    cenários Gherkin, diagramas Mermaid, revisão de OWASP.
+  - **O que precisou correção humana**: prompts iniciais sobreengenheiravam
+    (microserviços para um MVP); foi necessário podar; alguns adapters de IA
+    sugeridos não existiam no provedor — revisão obrigatória.
+  - **O que foi descartado**: sugestões de cache distribuído (Redis) e fila
+    (BullMQ) — fora do escopo MVP; mantidos em "Limitações conhecidas" como
+    next-steps de produção.
+
+# -----------------------------------------------------------------------------
+# 9. CRONOGRAMA DIA-A-DIA (sugestão para sprint de 2 semanas)
+# -----------------------------------------------------------------------------
+day_by_day_timeline:
+  assumption: "1 dev fullstack + LLM pair; 6h foco/dia; entrega antecipada bonifica (edital)"
+  week_1:
+    D1: "M0 — OpenAPI v0.1, ADR-0001/0002, esqueleto monorepo, docker-compose"
+    D2: "M0 — ADR-0003/0004, C4 Context+Containers, Prisma schema, seed"
+    D3: "M1 — /auth/* (register, login, logout, me), guards, refresh, cookie httpOnly"
+    D4: "M2 — /consultations CRUD + filtros + busca + paginação"
+    D5: "M3 — Porta + MockClassifier + endpoint /uploads/validate + persistência AI_VALIDATION"
+  week_2:
+    D6: "M3 — OpenAIVisionAdapter + HFAdapter (1 dos 2) + ADR-0003 finalizado"
+    D7: "M4 — Tela de detalhes + timeline status + POST parecer + ownership guard"
+    D8: "M4 — Export PDF (server-side) + tela parecer no especialista"
+    D9: "M5 — WS gateway + cliente Next.js + fallback SSE + status auto -> Concluida"
+    D10: "M6 — BDD playwright dos 4 fluxos críticos + correções"
+    D11: "M6 — README completo (6 seções) + seção 'Ferramentas de IA' + ADRs publicados"
+    D12: "Polish UI (acessibilidade AA) + threat-model.md + revisão OWASP"
+    D13: "Buffer/regressão + screencast curto demonstrando o golden path"
+    D14: "Entrega antecipada — repo público + e-mail para selecao.rentai@lavid.ufpb.br"
+  early_stop_strategy: |
+    Se o tempo apertar, mantenha PRIORIDADE ESTRITA:
+      1. S+ (M0 spec, M1 auth, M3 IA, M6 README+IA section, docker-compose up)
+      2. S  (M2 dashboard, M4 detalhes/parecer, M5 realtime, BDD crítico)
+      3. A+ (Export PDF, threat-model)
+      4. A  (OTel, métricas)
+    Funcionalidades S+ ausentes invalidam a entrega; A pode ficar em
+    "Limitações conhecidas" — o edital valoriza qualidade > quantidade.
+
+# -----------------------------------------------------------------------------
+# 10. README OUTLINE — esqueleto que ATENDE as 6 seções exigidas pelo PDF
+# -----------------------------------------------------------------------------
+readme_outline:
+  filename: "README.md"
+  sections:
+    - "# ReNTAI / CLUSTER-19 — Módulo de Teleconsultoria (P01)"
+    - "  TL;DR (3 linhas + GIF do golden path)"
+    - "## 1. Arquitetura da solução"
+    - "  - Diagrama C4 Contexto (link/embed)"
+    - "  - Diagrama C4 Containers (link/embed)"
+    - "  - Decisões principais (link para cada ADR 0001..0004)"
+    - "  - Tabela de trade-offs explícita"
+    - "## 2. Instruções de execução"
+    - "  - Pré-requisitos (Docker 24+, Node 20, pnpm)"
+    - "  - cp .env.example .env"
+    - "  - docker compose up --build"
+    - "  - URLs: web :3000, api :3001, minio :9001"
+    - "  - pnpm --filter api db:seed"
+    - "## 3. Configurando o serviço de validação de IA"
+    - "  - Variáveis: AI_PROVIDER, AI_VALIDATION_THRESHOLD, AI_TIMEOUT_MS"
+    - "  - Como adicionar novo provedor (implementar DocumentClassifierProvider)"
+    - "  - Tabela com providers built-in (mock/openai/huggingface)"
+    - "## 4. Como testar o fluxo completo"
+    - "  - Seed cria 2 solicitantes + 2 especialistas + 3 consultas"
+    - "  - Roteiro de demo (ver demo_script abaixo)"
+    - "  - pnpm test (unit) + pnpm e2e (playwright)"
+    - "## 5. Limitações conhecidas e o que mudaria em produção"
+    - "  - Lista de non_goals do plano"
+    - "  - Open questions deferred"
+    - "  - Próximos passos priorizados"
+    - "## 6. Ferramentas de IA utilizadas (OBRIGATÓRIA)"
+    - "  - (ver readme_ia_section_template — copiar e adaptar)"
+    - "## Apêndices"
+    - "  - A. Diagramas de sequência (auth, upload, parecer)"
+    - "  - B. ADRs (índice)"
+    - "  - C. Threat Model + OWASP Top 10 mapping"
+    - "  - D. Performance budgets"
+  rendering_check:
+    - "Abrir o README no GitHub e validar que mermaid renderiza"
+    - "Validar links relativos (./docs/adr/0001-stack.md etc.)"
+    - "Sem badges 'placeholder' — só badges reais (CI verde, license)"
+
+# -----------------------------------------------------------------------------
+# 11. DEMO SCRIPT — roteiro para screencast de 3-5 min (entrega antecipada)
+# -----------------------------------------------------------------------------
+demo_script:
+  duration_target: "3 a 5 minutos"
+  setup_pre_recording:
+    - "docker compose down -v && docker compose up --build -d"
+    - "pnpm --filter api db:seed"
+    - "Limpar cookies do navegador"
+    - "Abrir 2 janelas anônimas lado-a-lado (Solicitante + Especialista)"
+  shots:
+    - { t: "0:00", action: "abrir README — mostrar diagrama C4 e ADRs (5s)" }
+    - { t: "0:10", action: "docker compose up — destacar healthcheck verde" }
+    - { t: "0:25", action: "Janela A: login como solic1@aps.local (perfil SOLICITANTE)" }
+    - { t: "0:35", action: "Dashboard vazio para solic1; clicar 'Nova Teleconsultoria'" }
+    - { t: "0:50", action: "Preencher form; arrastar PDF clínico legítimo (mock score 0.95)" }
+    - { t: "1:05", action: "Mostrar badge 'Documento validado · score 0.95 · provider=mock'" }
+    - { t: "1:10", action: "Submit -> redireciona para detalhes da consulta (PENDENTE)" }
+    - { t: "1:20", action: "Demo de rejeição: tentar upload com nome 'foto-aleatoria.jpg' -> 422 com score 0.4" }
+    - { t: "1:35", action: "Janela B: login como esp1@hospital.local (ESPECIALISTA, Cardiologia)" }
+    - { t: "1:45", action: "Dashboard de Esp1 mostra a consulta nova como PENDENTE" }
+    - { t: "1:55", action: "Clicar 'Ver detalhes' -> status muda para EM_ANDAMENTO (assignee=Esp1)" }
+    - { t: "2:10", action: "Mostrar timeline de status (PENDENTE -> EM_ANDAMENTO)" }
+    - { t: "2:20", action: "Esp1 clica 'Registrar Parecer', escreve texto, submete" }
+    - { t: "2:35", action: "Janela A: toast em tempo real 'Você recebeu um parecer' (sem reload)" }
+    - { t: "2:45", action: "Solic1 abre detalhes -> status CONCLUIDA + parecer visível" }
+    - { t: "2:55", action: "Clicar 'Exportar PDF' -> download do resumo" }
+    - { t: "3:10", action: "Mostrar troca de provider: editar .env AI_PROVIDER=huggingface && docker compose up -d api" }
+    - { t: "3:30", action: "Refazer upload — destacar provider='huggingface' no badge e em AI_VALIDATION" }
+    - { t: "3:50", action: "Mostrar /health com deps verdes" }
+    - { t: "4:00", action: "Fechar com README seção 'Ferramentas de IA utilizadas'" }
+
+# -----------------------------------------------------------------------------
+# 12. ONBOARDING CHEATSHEET — primeiros 30 minutos de um dev novo
+# -----------------------------------------------------------------------------
+onboarding_cheatsheet:
+  goal: "Dev novo (ou LLM cold-start) consegue rodar local e abrir o primeiro PR em ≤ 30 min"
+  steps:
+    - { t: "0-5min",   do: "Ler IMPLEMENTATION_PLAN.yaml seções 0 (quick_reference) + 0.1 (glossary)" }
+    - { t: "5-10min",  do: "Ler README.md TL;DR + diagrama C4 Containers" }
+    - { t: "10-15min", do: "docker compose up --build; pnpm --filter api db:seed; abrir localhost:3000" }
+    - { t: "15-20min", do: "Logar como solic1/esp1 do seed; rodar o golden path manualmente" }
+    - { t: "20-25min", do: "Abrir openapi.yaml e prisma/schema.prisma — os 2 SOTs principais" }
+    - { t: "25-30min", do: "Escolher 1 task tier B do backlog; criar branch; commit + PR draft" }
+  must_read_first:
+    - "Este arquivo: quick_reference, glossary, sot_registry, anti_patterns"
+    - "LLM_BRAIN/v5_0_compact_software_engineer_principles.yaml — princípios L7/L8"
+    - "docs/adr/ — entender as 4 decisões base antes de propor mudanças"
+  do_not_touch_without_adr:
+    - "openapi.yaml (breaking change exige ADR + diff)"
+    - "status_state_machine (terminal states são contrato)"
+    - "DocumentClassifierProvider port (extensão sim, mutação não)"
+
+# -----------------------------------------------------------------------------
+# 13. CHANGELOG DESTE PLANO
+# -----------------------------------------------------------------------------
+plan_changelog:
+  "1.0.0": "Estrutura inicial — escopo, stack, milestones, equipe, RACI, riscos, DoD"
+  "1.1.0": "Adicionado quick_reference, glossary, folder_structure, env, API catalog, ERD, state machine, AI port, C4, ADRs"
+  "1.2.0": "Adicionado Gherkin, OWASP, observability, SOT registry, performance budgets, anti-patterns, code review, DoR, README IA template, day-by-day"
+  "1.3.0": "Adicionado non_goals, open_questions, sequence diagrams, code snippets (prisma/compose/CI), acceptance criteria, error catalog, telemetry events, a11y, README outline, demo script, onboarding cheatsheet"

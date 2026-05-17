@@ -1,0 +1,1411 @@
+powerup_brainstorm:
+  meta:
+    version: "1.4"
+    last_updated: "2026-05-08 (v1.4 — laser_fence post-hoc shipped + key-collision lesson learned: id 327 wired laser_fence to key_n, but key_n was already claimed by BRUTE (strategy 13) in KEY_TO_STRATEGY. on_input dispatcher checks KEY_TO_STRATEGY FIRST so KEY_TO_POWERUP[key_n] never fires. Fixed in id 332 — retargeted to KEY_LBRACKET per coordination_with_enemy_brainstorm protocol. The collision warning in dev_test_spawn_key.caveats caught a real bug after the fact; rule validated.)"
+    purpose: >
+      LLM development bootstrap for powerup concepts.
+      Each entry is self-contained: idea, feel, implementation path,
+      files involved, ESS engineering notes, and UX/UI polish directives.
+      Reading this file alone is sufficient context to implement any entry.
+    STALE_NOTICE_2026_04_22: >
+      Entries 1–4 (sniper, bullet_time, wild_west, artillery) WERE the
+      original "unreleased" set but are now SHIPPED. Their handlers exist
+      under main/scene/powerup/ (sniper.script, bt_bullet.script,
+      wild_west_handler.lua, artillery_handler.lua). Treat entries 1–4
+      as a HISTORICAL RECORD of their pre-ship design intent — useful
+      for understanding why each constant has its value, but DO NOT
+      re-implement. Round-2 entries (5+) are the only currently
+      unreleased concepts.
+    existing_shipped_pool:
+      # snapshot of POWERUP_POOL in spawner.script as of 2026-04-22
+      offensive_aoe: [bomb, squeegee, wild_west, artillery, cascade, blackhole, laser]
+      auto_aim_kill: [sniper, turret, cascade]
+      defensive:     [ghost, ironman]
+      status_effects: [ice, flame, bullet_time]
+      hybrid:        [berserker]
+      gaps_remaining_2026_04_22:
+        - "no aggro-management powerup (no decoy/clone)"
+        - "no multi-hit shield with visible ablation (ironman is binary immune)"
+        - "no auto-given starter aid (all powerups require pickup)"
+        - "no defensive radial burst that does not also kill (ice slows, bomb kills)"
+    # Gaps refreshed 2026-05-08 (id 334). The 2026-04-22 list above is kept for
+    # historical record. The list below reflects the current state of the pool
+    # AFTER grace + ward + homing + swarm + laser_fence shipped, and after the
+    # tesla-coil rework introduced area-control persistent-beam as a family.
+    pool_state_2026_05_08:
+      # Snapshot of POWERUP_POOL after laser_fence (18 powerups total).
+      family_taxonomy:
+        offensive_aoe:                [bomb, squeegee, wild_west, artillery, cascade, blackhole, laser]
+        auto_aim_kill:                [sniper, turret, cascade, homing, swarm]
+        defensive:                    [ghost, ironman, ward]
+        status_effects:               [ice, flame, bullet_time]
+        hybrid:                       [berserker]
+        auto_rescue:                  [grace]                              # NEW family — closed by grace
+        area_control_persistent_beam: [laser_fence]                        # NEW family — opened by laser_fence
+      gaps_closed_since_2026_04_22:
+        - {gap: "no auto-given starter aid", closed_by: grace, log_id: pre-roadmap, note: "auto-rescue powerup; no pickup required"}
+      gaps_remaining_2026_05_08:
+        - "no aggro-management powerup (no decoy/clone) — decoy still pending (tier A)"
+        - "no multi-hit shield with visible ablation (ironman is binary immune; ward is per-orb absorb which is closer but visually distinct) — gap narrowed but not closed"
+        - "no defensive radial burst that does not also kill (ice slows, bomb kills) — stun_pulse still pending (tier A)"
+      new_gaps_revealed_by_recent_ships:
+        - gap: "no SECOND area-control powerup with persistent beam"
+          context: "laser_fence opened the family but is a single representative. A second entry (e.g. rotating chord linking 3 points, or moving anchor that drifts) would let players develop a sub-strategy preference within the family. Defer until vote/pickup data confirms the family has demand (POWERUP-TEL-001 pickup_rate_offered shipped in id 325)."
+        - gap: "no MUTUALLY-EXCLUSIVE powerup family for area-control"
+          context: "Currently any 2 powerups can stack. laser_fence + blackhole simultaneously creates visual chaos. A future ticket could explore an exclusion-pair pattern (taking one cancels the other) — but defer until playtest reports it as a problem."
+    # ── Decision-time protocol for the NEXT powerup (any tier) ──────────
+    # Run BEFORE writing the handler. The new_powerup_validation_protocol in
+    # powerup_discoverability_brainstorm.yaml runs AFTER the handler exists.
+    # Together they cover the full design→ship→validate arc.
+    new_powerup_design_protocol:
+      when_to_run: "BEFORE creating main/scene/powerup/<name>_handler.lua. Catches dead-on-arrival design before any code lands."
+      decision_checklist:
+        identity:
+          - "[ ] Verb: state the player's verb in ≤5 words (e.g. laser_fence='swing-the-beam through enemies'). If you can't, the powerup has no identity yet — stop and redesign."
+          - "[ ] Family: pick from pool_state_2026_05_08.family_taxonomy OR explicitly name a NEW family. If new family, document why it doesn't fit any existing one."
+          - "[ ] Palette hue: pick a HEX not yet in palette.BURST_COLORS — grep the file first. ICT6 five_things #3 (color + shape pair) — choose the hue then verify it's not within 0.15 RGB-distance of an existing entry."
+          - "[ ] Player feeling: one sentence answering 'what emotion does the player feel during/after?' Schell lens of action — if you can't name the feeling, the design is mechanical, not experiential."
+        gap_fit:
+          - "[ ] Gap citation: cite the SPECIFIC gap in pool_state_2026_05_08.gaps_remaining_2026_05_08 OR new_gaps_revealed_by_recent_ships. If neither matches, this is a SAME-FAMILY duplicate — justify why it adds to the family vs cannibalizing existing entries."
+          - "[ ] Mutex check: would this powerup feel visually chaotic running simultaneously with any existing one? If yes, document the pair and decide whether to add an exclusion (see new_gaps_revealed_by_recent_ships.mutually-exclusive note)."
+        timing_and_balance:
+          - "[ ] Duration tier: pick from {flash <2s, short 3-5s, medium 6-8s, long 9-12s, charge-based (ward), auto (grace)}. Cite the tier sibling powerup."
+          - "[ ] Pool weight: start at 2 per rule_of_thumb_for_initial_weight unless this powerup explicitly addresses an outlier-share gap from /balance/powerups. Never start above 4."
+          - "[ ] Pool total ceiling: current pool is 47 (per balance.yaml powerup_weights header). Adding weight 2 → 49, still in 40-50 band. If your starter weight pushes total >50, demote a faller in the SAME pass."
+        falsifiable_prediction:
+          - "[ ] After 14d window: what vote_share %, pickup_rate_offered %, and approval (wanted/total) targets define 'success'? Required per playbook conviction_budget.falsifiable_prediction_discipline."
+          - "[ ] Rollback signal: what observed value triggers a weight nerf or feature revert? E.g. 'vote_share <2% AND approval <0.5 after 14d' → demote weight to 1."
+        dev_test_key:
+          - "[ ] grep KEY_TO_STRATEGY in spawner.script — confirm no collision (per id 333 lesson)"
+          - "[ ] grep KEY_TO_POWERUP in spawner.script — confirm not already claimed"
+          - "[ ] If both letter slots are colliding with the enemy_brainstorm reservations, use a punctuation key (KEY_LBRACKET, KEY_RBRACKET, KEY_COMMA, KEY_PERIOD, KEY_TAB) per coordination_with_enemy_brainstorm"
+        9_site_shotgun_preview:
+          - "[ ] Confirm the 9-site checklist in the_nine_site_shotgun_surgery covers your powerup. If your design needs a site NOT in the list (e.g. a new sound channel), call it out HERE before writing code."
+      fail_action: "Any 'no' answer or unresolved checklist row blocks the design. Iterate the design until every row resolves. NEVER ship 'the verb is unclear, but we'll figure it out in playtest' — that's the path to a 47-weight pool of similar-looking ribbons."
+      success_action: "Once every row resolves, write the handler. After handler exists, run powerup_discoverability_brainstorm.new_powerup_validation_protocol to verify channel coverage. After both pass, follow the_nine_site_shotgun_surgery for the actual ship."
+
+    design_principles_applied:
+      - "ESS: SRP pure functions, DRY message-driven patterns (v4_0)"
+      - "UX: feedback within 100ms, recognition over recall (v3_ui_ux Foundation 1)"
+      - "Motion: timing & spacing, anticipation, follow-through (Animator's Survival Kit)"
+      - "Affective: emotional valence matches context — game_ui = high energy (v3_1_book_knowledge_base)"
+    existing_powerup_reference:
+      activate_messages: [activate_flame, activate_ice, activate_turret, activate_berserker, activate_bomb]
+      powerup_factory: "main/scene/powerup/powerup.go + powerup.script"
+      spawner_registry: "main/scene/arena/spawner.script — self.powerups table"
+      player_handler: "main/scene/player/player_movement.script — on_message powerup_collected"
+      enemy_flags: [self.frozen, self.slow_timer, self.flee_timer, self.berserker_active]
+      POWERUP_TYPES_array: "spawner.script line 17 — add hash here for random pool inclusion"
+
+  # ══════════════════════════════════════════════════════════════════
+  # 0. IMPLEMENTATION STATUS — progress dashboard
+  # Snapshot of which entries are shipped vs pending vs obsolete.
+  # Update when a powerup ships: status: pending -> shipped, move
+  # entry-key from pending_to_ship to shipped, refresh counters.
+  # ══════════════════════════════════════════════════════════════════
+  implementation_status:
+    snapshot_date: "2026-05-08"
+    snapshot_log_id: 331  # most recent log entry reflected here (laser_fence poll registration)
+
+    totals:
+      catalogued:           14   # +1 laser_fence (user-introduced, post-hoc shipped — see user_introduced_ships below)
+      shipped:              9    # +1 laser_fence
+      pending:              3
+      obsolete:             2
+      pct_complete_overall: 64.3  # 9 of 14
+      pct_complete_active:  75.0  # 9 of 12 (excludes obsolete)
+
+    progress_by_tier:
+      tier_S:    { catalogued: 8, shipped: 7, pending: 1, entries: [sniper:S, bullet_time:S, grace:S, ward:S, homing:S, swarm:S] }
+      tier_A:    { catalogued: 5, shipped: 1, pending: 2, obsolete: 2, entries: [wild_west:S, artillery:S, stun_pulse:P, decoy:P, tempest:P, obsolete_chain_bolt:O, obsolete_magnet_vortex:O] }
+
+    shipped_entries:
+      # Round 1 (legacy, shipped before this dashboard existed)
+      sniper:        { tier: S, shipped_in: "pre-2026-04-22 (legacy round 1)", code_path: "main/scene/powerup/sniper.script" }
+      bullet_time:   { tier: S, shipped_in: "pre-2026-04-22 (legacy round 1)", code_path: "main/scene/powerup/bullet_time_handler.lua + bt_bullet.script" }
+      wild_west:     { tier: A, shipped_in: "pre-2026-04-22 (legacy round 1)", code_path: "main/scene/powerup/wild_west_handler.lua" }
+      artillery:     { tier: A, shipped_in: "pre-2026-04-22 (legacy round 1)", code_path: "main/scene/powerup/artillery_handler.lua" }
+      # Round 2 — shipped after STALE_NOTICE was added
+      grace:         { tier: S, shipped_in: "pre-roadmap (legacy round 2)",     code_path: "main/scene/powerup/grace_handler.lua + main/scene/util/grace.lua" }
+      ward:          { tier: S, shipped_in: "pre-roadmap (legacy round 2)",     code_path: "main/scene/powerup/ward_handler.lua" }
+      # Round 3 — most recent ships
+      homing:        { tier: S, shipped_in: "log id 203 + 231 + 269 (id 203 introduce, 231 reacquire, 269 weight)", code_path: "main/scene/powerup/homing_handler.lua + homing_missile.script" }
+      swarm:         { tier: S, shipped_in: "log id 203 (introduce)",            code_path: "main/scene/powerup/swarm_handler.lua + swarm_drone.script" }
+
+    pending_to_ship:
+      stun_pulse:
+        tier: A
+        status: pending
+        priority: medium
+        rationale: "Defensive radial burst that does not also kill — closes a gap noted in meta.gaps_remaining_2026_04_22. Moderate impl complexity."
+        depends_on: []
+        notes: "Conviction-budget: ship after current round of telemetry settles."
+      decoy:
+        tier: A
+        status: pending
+        priority: medium
+        rationale: "Aggro-management — closes another gap from meta.gaps_remaining_2026_04_22. Requires new aggro-target system in enemy.script (currently all enemies target the player directly)."
+        depends_on: []
+        risk_class: medium
+        notes: "Higher implementation surface than stun_pulse (touches enemy targeting); ship after stun_pulse."
+      tempest:
+        tier: A
+        status: pending
+        priority: low
+        rationale: "Deferred per round_3_integration; lower data-leverage than the active-pool powerups already shipped."
+        depends_on: []
+        notes: "Re-evaluate when /balance/powerups vote_distribution shows a gap matching tempest's family."
+
+    obsolete:
+      obsolete_chain_bolt:
+        tier: A
+        status: obsolete
+        rationale: "Superseded by cascade (already shipped) which fills the chaining-AOE niche with simpler implementation."
+        do_not_implement: true
+      obsolete_magnet_vortex:
+        tier: A
+        status: obsolete
+        rationale: "Superseded by blackhole (already shipped) which fills the gravity-pull niche with stronger visual identity."
+        do_not_implement: true
+
+    most_recent_shipped:
+      entry_key: homing
+      shipped_in_log: 269
+      date: "2026-05-01"
+      notes: "homing weight tuned 2->3 in id 269 (POWERUP-EFFICACY-001 era). Initial introduction was log id 203."
+
+    next_recommended:
+      primary:
+        entry_key: stun_pulse
+        rationale: "Closes the 'defensive radial burst that does not also kill' gap from meta.gaps_remaining_2026_04_22. Medium complexity. Vote signal would benefit a defensive-without-kill option (ward shipped already covers absorption; stun_pulse covers crowd control without lethality)."
+      secondary:
+        entry_key: decoy
+        rationale: "Aggro-management gap. Higher impl complexity (new enemy targeting); ship after stun_pulse."
+
+    shipped_log_per_entry_canonical_format:
+      # Append a row when the next powerup ships.
+      # Format: { entry_key, tier, landed_in_log, date, current_pool_weight }
+      sniper:      { tier: S, landed_in_log: "pre-273 (legacy)", current_pool_weight: 2 }
+      bullet_time: { tier: S, landed_in_log: "pre-273 (legacy)", current_pool_weight: null,  notes: "BT is consumed via bullet collisions, not pool weight" }
+      wild_west:   { tier: A, landed_in_log: "pre-273 (legacy)", current_pool_weight: 2 }
+      artillery:   { tier: A, landed_in_log: "pre-273 (legacy)", current_pool_weight: 2 }
+      grace:       { tier: S, landed_in_log: "pre-273 (legacy)", current_pool_weight: null, notes: "Auto-rescue per session, not pool-weighted" }
+      ward:        { tier: S, landed_in_log: "pre-273 (legacy)", current_pool_weight: 2 }
+      homing:      { tier: S, landed_in_log: 269,                current_pool_weight: 3 }
+      swarm:       { tier: S, landed_in_log: 203,                current_pool_weight: 2 }
+      laser_fence: { tier: S, landed_in_log: 326,                current_pool_weight: 2, notes: "user-introduced (not in this brainstorm pre-ship); tesla-coil rework in 330; full audit chain id 326→327→328→329→330→331" }
+
+    # Lessons compounded from the laser_fence ship (logs 326→333). Each row
+    # is a specific rule the next powerup ship should consult so the same
+    # mistake doesn't repeat. Append a row when a future ship surfaces a
+    # new lesson; never delete (the value is in the historical pattern).
+    post_laser_fence_design_lessons:
+      from_log_range: [326, 333]
+      lessons:
+        - rule: "Run the new_powerup_design_protocol BEFORE writing the handler"
+          why_it_matters: |
+            laser_fence's id 326 ship shipped without consulting this brainstorm
+            (user-introduced concept). The 5 follow-up audit/refactor passes
+            (327 inline_color_literal, 328 magic-alpha-multipliers, 329
+            apply_resettable_state LOC fail + balance.yaml drift, 330
+            tesla-coil rework, 332 user request) cost ~5 passes of polish
+            that would have been ~1 pass if the design checklist had run
+            first. Doing the design checklist costs minutes; skipping it
+            costs passes.
+          source_logs: [326, 327, 328, 329]
+        - rule: "Run the new_powerup_validation_protocol AFTER the handler exists"
+          why_it_matters: |
+            The 14-of-17 PWUP ticket coverage observed in id 333's
+            battle_test was discovered RETROACTIVELY. Running the protocol
+            on ship day would have surfaced the same result + caught any
+            channel gap as a blocker before bump, not a polish pass after.
+          source_logs: [326, 333]
+          owner_brainstorm: powerup_discoverability_brainstorm.new_powerup_validation_protocol
+        - rule: "Identity color goes through palette.color() — NO inline vmath.vector4 RGB triples"
+          why_it_matters: |
+            id 327 retro caught 3 inline RGB triples (CORE/MID/HALO) in
+            the handler. inline_color_literal anti-pattern (id 232/233
+            retro). The hot-white core was the only legitimate inline
+            (generic FX, not identity) — but the laser_handler precedent
+            should have been cited up front, not back-filled.
+          source_logs: [326, 327]
+          anti_pattern: principal_playbook.anti_patterns_gallery.inline_color_literal
+        - rule: "Local tunables must be GREPPABLE by check_balance_sync.sh"
+          why_it_matters: |
+            id 327 caught M.DURATION = 5.0 — module-table assignment
+            invisible to check_balance_sync.sh's `^local NAME\s*=\s*N`
+            grep. Fix: `local LASER_FENCE_DURATION = 5.0` upstream + M.DURATION
+            re-export. Every duration / radius / count / chance constant
+            should be GREPPABLE on its own line.
+          source_logs: [327]
+        - rule: "Dev-test key collision audit BEFORE adding the row"
+          why_it_matters: |
+            id 327 wired KEY_TO_POWERUP[hash('key_n')] without grepping
+            KEY_TO_STRATEGY first. BRUTE (strategy 13) had claimed key_n
+            in log 284. on_input dispatcher's strategy-first ordering
+            made the powerup binding dead code — silent dev failure. The
+            dev_test_spawn_key.caveats block had warned about this exact
+            failure mode. Rule was right; I violated it. Fixed in id 333
+            by retargeting to KEY_LBRACKET via punctuation-key protocol.
+          source_logs: [327, 333]
+          collision_audit_protocol: enemy_brainstorm.implementation_template.dev_test_spawn_key.collision_audit_protocol
+        - rule: "apply_resettable_state is at function-LOC ceiling — add MINIMAL state"
+          why_it_matters: |
+            id 326 added 4 lines to apply_resettable_state (fence_active/
+            timer/anchor/pulse). Pushed function 97→101 LOC, tripping the
+            100-LOC hard fail in check_function_loc.sh. id 329 collapsed
+            to 1 line via lazy-init in M.activate (Lua nil is falsy at
+            the tick gate). Lesson: when adding to apply_resettable_state,
+            ONLY init the gate field; let M.activate handle the rest
+            lazily.
+          source_logs: [326, 329]
+        - rule: "balance.yaml history discipline — copy OLD value before writing new"
+          why_it_matters: |
+            id 327 added LASER_FENCE_DURATION + LASER_FENCE_KILL_R to
+            balance.yaml with history. id 330 then bumped KILL_R 14→18
+            for the tesla-coil rework — and properly archived the 14
+            value in history before writing 18. Per balance.yaml header
+            tuning principle 8. The next powerup-tunable bump must do
+            the same.
+          source_logs: [330]
+        - rule: "Test the visual at 2 modes: standing still + moving fast"
+          why_it_matters: |
+            laser_fence's straight-beam (id 326) looked acceptable
+            standing still but felt flat in motion. User requested
+            tesla-coil rework (id 330) — 5 wavy bolts with sin-jitter +
+            per-kill arc. The design-checklist 'player feeling' question
+            would have surfaced 'static beam = lightsaber tether' as the
+            wrong identity; choosing 'high-voltage discharge' up front
+            would have shipped the wavy version first.
+          source_logs: [326, 330]
+    user_introduced_ships:
+      # Powerups that bypassed this brainstorm's design queue because a user
+      # asked for them directly. Documenting after the fact so the brainstorm
+      # stays the registry-of-record for the powerup pool — future audits
+      # querying "what's in the pool?" can answer from this file alone.
+      laser_fence:
+        tier: S
+        catalogued_after_ship: true
+        landed_in_log: 326
+        evolved_in_logs: [327, 328, 329, 330, 331]
+        date: "2026-05-08"
+        family: "area_control + persistent_beam"
+        one_liner: >
+          Anchored Tesla-coil discharge: a fixed point connects to the player
+          via 5 wavy sin-jittered bolts (3 amplitudes — core 3px, mid 7px,
+          halo 11px — converging at both endpoints). Enemies within
+          LASER_FENCE_KILL_R (18px) of the segment die; a 4-segment jagged
+          arc fires from the closest beam point to each killed enemy on the
+          kill frame.
+        gap_addressed: "swing-the-beam offensive (player swings the discharge through enemy clusters by changing position relative to the anchor). Distinct from laser (auto-aim bidirectional flash), ward (orbital absorb), and blackhole (radial pull) — different verb."
+        current_pool_weight: 2
+        dev_test_key: { key: key_lbracket, mnemonic: "[ for laser_brackets — claimed because key_n collides with BRUTE strategy", status: wired }
+        key_collision_lesson: |
+          id 327 originally bound laser_fence to KEY_TO_POWERUP[hash("key_n")].
+          The brainstorm's dev_test_spawn_key.caveats explicitly warned:
+            "Keyspace is SHARED with enemy debug keys via the same on_input
+            dispatcher (KEY_TO_STRATEGY checked FIRST). Picking a key already
+            in KEY_TO_STRATEGY would mean strategy spawn wins and powerup
+            spawn never fires."
+          BRUTE (strategy 13, log id 284) had already claimed key_n. Result:
+          pressing N spawned a BRUTE, never laser_fence — silent dev failure.
+          Fixed in id 332 by retargeting to KEY_LBRACKET per the brainstorm's
+          coordination_with_enemy_brainstorm.punctuation-keys rule.
+          Meta-lesson: the dev_test_spawn_key.caveats list is load-bearing
+          documentation, not boilerplate. Read it on every new key claim.
+
+    velocity_target:
+      rule: "1 powerup per balance pass when actively shipping. At one ship per ~2 weeks the 3-pending backlog runs ~6 weeks. Tempest is low-priority; realistic target is stun_pulse + decoy within 4-6 weeks once data justifies."
+      closure_definition: "Powerup is 'shipped' only when: handler module exists AND POWERUP_POOL row in spawner.script AND balance.yaml weight entry AND visible in /balance/powerups vote_distribution AND post_change_audit ran clean AND dev_test_spawn_key wired (see below)."
+
+    dev_test_spawn_key:
+      why_mandatory: |
+        Each new powerup needs a debug key so playtesters can spawn it
+        on-demand WITHOUT waiting for the powerup pool to roll it up.
+        Every shipped powerup has a key (see KEY_TO_POWERUP in
+        spawner.script:899-907). New powerups without a key can't be
+        playtested in isolation, can't be A/B-compared in dev, can't
+        be reproduced for bug reports. NON-OPTIONAL for ship.
+      pattern_to_match:
+        spawner_lua_table: "main/scene/arena/spawner.script lines 899-907 — KEY_TO_POWERUP (letters q/w/e/r/t/y/u/i/o/p/g/h/j/c/b/v/m/s currently mapped)"
+        input_binding_file: "input/game.input_binding — every key_trigger block defines an action_id consumed by spawner on_input"
+      wiring_steps:
+        - "1. Pick a free key. Existing usage:"
+        - "   - KEY_0..KEY_9 -> KEY_TO_STRATEGY (enemy strategies; do NOT use)"
+        - "   - KEY_Q/W/E/R/T/Y/U/I/O/P/G/H/J/C/B/V/M/S -> KEY_TO_POWERUP (already shipped powerups)"
+        - "   - KEY_A -> spawn_false9_pair (taken)"
+        - "   - Free letters as of 2026-05-02 (shared with enemy_brainstorm assignments): D, F, K, L, N, X, Z"
+        - "   - WARN: enemy_brainstorm.yaml has already RESERVED these 7 letters for its 7 pending strategies. If you ship a powerup before all enemy strategies, claim a letter and the corresponding enemy entry must take an alternate (KEY_LBRACKET, KEY_RBRACKET, KEY_COMMA, KEY_PERIOD, KEY_TAB) and update enemy_brainstorm.yaml dev_test_spawn_key.next_free_letters."
+        - "2. Add key_trigger block to input/game.input_binding:"
+        - "     key_trigger { input: KEY_<X> action: \"key_<x>\" }"
+        - "3. Add row to KEY_TO_POWERUP in spawner.script:"
+        - "     [hash(\"key_<x>\")] = hash(\"<powerup_name>\"),"
+        - "4. Verify on game launch — pressing the key should spawn ONE pickup of that powerup at random_inner_position (mirrors poll-promoted pickup flow)."
+        - "5. Document the binding in this file's per-pending-entry dev_test_key_suggested field once committed."
+      caveats:
+        - "Defold runs key bindings through input_binding's action_id; if the key isn't declared in game.input_binding, KEY_TO_POWERUP's hash() will never match — silent dev failure."
+        - "Keyspace is SHARED with enemy debug keys via the same on_input dispatcher (KEY_TO_STRATEGY checked FIRST). Picking a key already in KEY_TO_STRATEGY would mean strategy spawn wins and powerup spawn never fires."
+        - "Keys are dev-only. They route through on_input which fires regardless of game state; release builds keep the binding (cheap) but no test fingers on letter keys."
+      coordination_with_enemy_brainstorm: |
+        enemy_brainstorm.yaml reserved D/F/K/L/N/X/Z for the 7
+        pending strategies (BRUTE/PULSE/PACK/SENT/SPLIT/TETH/PHAS).
+        For powerups shipping while enemy strategies are still pending,
+        pick punctuation/bracket keys instead of letters:
+          KEY_LBRACKET -> action "key_lbracket"  (CLAIMED 2026-05-08 by laser_fence)
+          KEY_RBRACKET -> action "key_rbracket"
+          KEY_COMMA    -> action "key_comma"
+          KEY_PERIOD   -> action "key_period"
+          KEY_TAB      -> action "key_tab"
+        Add to game.input_binding the SAME way as letter keys.
+      battle_test:
+        date: "2026-05-08 (logs 327→332)"
+        what_happened: |
+          laser_fence shipped in id 326 without consulting this brainstorm.
+          id 327 audit added KEY_TO_POWERUP[hash("key_n")] = hash("laser_fence")
+          without checking KEY_TO_STRATEGY. BRUTE had already claimed key_n.
+          The on_input dispatcher's strategy-first ordering made the powerup
+          binding dead code (silent dev failure — the press still produced
+          A spawn, just the wrong one). Caught in id 332's brainstorm-review
+          pass. Validated the caveat block in dev_test_spawn_key as
+          load-bearing, not boilerplate.
+        rule_to_keep: "On every new dev-test key claim: grep KEY_TO_STRATEGY for collision BEFORE adding to KEY_TO_POWERUP. The dispatcher orders strategy-check first."
+
+  # ══════════════════════════════════════════════════════════════════
+  # 1. SNIPER — AI assassin, 4th-wall-breaking isolated aim mode
+  # ══════════════════════════════════════════════════════════════════
+  sniper:
+    tier: "S"
+    status: shipped
+    dev_test_key_actual: { key: key_u, mnemonic: "shipped — already wired in KEY_TO_POWERUP" }
+    one_liner: >
+      An off-screen AI co-pilot takes over targeting for ~8 kills.
+      The screen dims to isolate a floating crosshair hunting enemies
+      one by one — player is spectator, then snaps back to reality.
+
+    player_feeling: >
+      Power-fantasy relief. The chaos stops. A cold, precise force
+      clears the field while the player watches. Feels like calling
+      an airstrike. The 4th-wall break (crosshair clearly not the
+      player's finger) signals "something different is happening."
+
+    ux_foundations:
+      - "Peak-end rule (Kahneman): the 8-kill sequence IS the peak moment — polish every kill"
+      - "Feedback loop: each kill must land with a visible hit burst and kill-count decrement"
+      - "Recognition over recall: floating kill counter (8→7→6…) so player tracks progress"
+      - "Aesthetic usability: screen vignette + desaturation signals mode change immediately"
+
+    duration_and_cap:
+      SNIPER_KILL_CAP: 8           # tunable; rename to SNIPER_KILLS in sniper.script
+      SNIPER_HUNT_INTERVAL: 0.6    # seconds between each targeted kill
+      SNIPER_AIM_TRAVEL_TIME: 0.4  # seconds crosshair moves toward next target
+      SNIPER_LINGER: 0.15          # pause on target before firing
+
+    visual_feedback:
+      crosshair:
+        - "Floating sprite GO (sniper_crosshair.go) spawned at random screen edge on activate"
+        - "Moves toward target enemy with go.animate EASING_OUTSINE over SNIPER_AIM_TRAVEL_TIME"
+        - "Lingers SNIPER_LINGER seconds then emits a brief flash (scale punch + white tint)"
+      screen_effect:
+        - "On activate: go.animate player sprite tint to vmath.vector4(0.6,0.6,0.6,1) — desaturate world"
+        - "Vignette overlay GO (sniper_vignette.go) fades in alpha 0→0.5 over 0.3s"
+        - "On deactivate: reverse both, snap back to full color"
+      kill_counter:
+        - "label attached to crosshair GO: '8 LEFT', decrements each kill"
+        - "On final kill: scale punch crosshair 1.0→1.6→0 (go.animate EASING_OUTBACK) then delete"
+      sound_hooks: ["sniper_aim_whoosh", "sniper_fire_crack", "sniper_revert"]
+
+    implementation:
+      new_files:
+        - "main/scene/powerup/sniper.go  — crosshair sprite + label"
+        - "main/scene/powerup/sniper.script — animate, track kills, self-delete"
+      player_movement_changes:
+        - "on_message hash('activate_sniper'): set state.sniper_active=true, broadcast to spawner"
+        - "While sniper_active player collision with enemies still kills player (sniper is independent)"
+      spawner_changes:
+        - "on_message hash('activate_sniper'): store sniper factory id, set self.sniper_id"
+        - "on_message hash('sniper_kill_one'): pick nearest enemy → send 'kill' → decrement counter"
+        - "on_message hash('sniper_done'): clear sniper_id, broadcast deactivate to player"
+      sniper_script_loop: >
+        init: set kills_remaining = SNIPER_KILL_CAP, start hunt_timer = 0
+        update: tick hunt_timer; when >= SNIPER_HUNT_INTERVAL, post 'sniper_kill_one' to spawner,
+                animate crosshair to new pos; when kills_remaining==0, post 'sniper_done'
+      nearest_enemy_selection: >
+        spawner picks enemy whose vmath.length(go.get_position(id) - crosshair_pos) is minimal.
+        Pure function: local function nearest_enemy(self, origin) → returns id or nil.
+
+    ess_notes:
+      SRP: "sniper.script owns only crosshair animation and kill countdown; spawner owns enemy selection"
+      DRY: "reuse existing 'kill' message already handled by on_enemy_died in spawner"
+      KISS: "no pathfinding — crosshair teleports via go.animate; good enough for arcade feel"
+      no_new_collision: "sniper kills via message, not physics — no mask changes needed"
+
+  # ══════════════════════════════════════════════════════════════════
+  # 2. BULLET TIME — twin pistols, slow-mo blue zone, 360° spray
+  # ══════════════════════════════════════════════════════════════════
+  bullet_time:
+    tier: "S"
+    status: shipped
+    dev_test_key_actual: { key: key_i, mnemonic: "shipped — already wired in KEY_TO_POWERUP" }
+    one_liner: >
+      Time slows globally (ice_slow at maximum). The player fires two
+      auto-aimed bullet streams within the blue bomb-radius circle.
+      Enemies inside crawl; bullets streak toward them in slow motion.
+
+    player_feeling: >
+      Matrix fantasy. Everything in the danger zone freezes while twin
+      bullets arc outward. Player feels godlike for 4 seconds then
+      reality slams back. The blue radius ring already exists as visual
+      language (bomb) so players immediately recognize the kill zone.
+
+    ux_foundations:
+      - "Existing mental model (Jakob's Law): blue circle = blast area — reuse it"
+      - "Doherty threshold: slow-mo must feel deliberate; use 0.15× enemy speed not zero"
+      - "Color consistency: blue = player-controlled range (established by bomb) — do NOT break"
+      - "Follow-through (Williams): bullet travel should ease-out, not linear"
+
+    duration_and_cap:
+      BULLET_TIME_DURATION: 4.0
+      BULLET_SLOW_FACTOR: 0.12      # passed to ice_slow broadcast
+      BULLET_FIRE_INTERVAL: 0.18   # seconds between each bullet pair
+      BULLET_RANGE: 300.0          # same as bomb's blue circle radius for consistency
+      BULLET_SPEED: 320.0
+      BULLET_DAMAGE_RADIUS: 30.0   # proximity kill threshold
+
+    visual_feedback:
+      slow_mo_signal:
+        - "On activate: go.animate all enemy tints toward vmath.vector4(0.5,0.7,1.0,1) — icy blue wash"
+        - "Player scale animate to vmath.vector3(1.2,1.2,1) EASING_OUTBACK — hero stance"
+        - "Blue radius ring drawn at BULLET_RANGE (reuse draw_circle from bomb.script pattern)"
+      bullets:
+        - "Two bullet GOs per burst, one at +45° offset, one at −45° from player→nearest-enemy angle"
+        - "bullet.script: go.animate position from player_pos to target+offset, EASING_OUTSINE, 0.3s"
+        - "On arrival within BULLET_DAMAGE_RADIUS of any enemy: send 'kill', delete bullet GO"
+        - "Bullet trail: draw_line each frame from bullet current pos to bullet prev pos (cyan)"
+      deactivation:
+        - "Timer expires: reverse enemy tints, player scale back, ring disappears"
+        - "Brief screen flash white (alpha 0→0.3→0 over 0.2s) — bullet time ends"
+
+    implementation:
+      new_files:
+        - "main/scene/powerup/bt_bullet.go   — small circle sprite"
+        - "main/scene/powerup/bt_bullet.script — animate, proximity kill, self-delete"
+      player_movement_changes:
+        - "on_message hash('activate_bullet_time'): state.bullet_time_active=true"
+        - "tick_bullet_time(dt): fire_timer countdown, when 0 post 'spawn_bt_bullets' to spawner"
+      spawner_changes:
+        - "on_message hash('activate_bullet_time'): broadcast ice_slow{SLOW_FACTOR,DURATION}"
+        - "on_message hash('spawn_bt_bullets'): find two nearest enemies within BULLET_RANGE, create bt_bullet GOs aimed at each"
+        - "bt_bullet.script reports 'bt_bullet_hit' with enemy id → spawner sends 'kill'"
+      bullet_targeting: >
+        Sorted by distance ascending from player. Take [1] and [2].
+        If only one enemy in range, fire both bullets at same target (different angles).
+        If zero enemies in range, bullets fire in random forward arc (no wasted turn).
+
+    ess_notes:
+      DRY: "reuse ice_slow broadcast already in spawner.script broadcast_ice_slow()"
+      SRP: "bt_bullet.script only animates and reports proximity; spawner decides kill"
+      perf: "max 2 bullets alive at once (fire_interval 0.18s, travel 0.3s) — max 2 GOs"
+
+  # ══════════════════════════════════════════════════════════════════
+  # 3. WILD WEST — high-noon cone duel, outside-in sweep
+  # ══════════════════════════════════════════════════════════════════
+  wild_west:
+    tier: "A"
+    status: shipped
+    dev_test_key_actual: { key: key_o, mnemonic: "shipped — already wired in KEY_TO_POWERUP" }
+    one_liner: >
+      Player faces the densest cluster of enemies in a cone.
+      A dramatic pause (clock ticks), then bullets sweep from the
+      cone's outer edges inward — "who draws first" climax.
+      Enemies inside the cone take damage in sweeping order.
+
+    player_feeling: >
+      Cinematic tension. The freeze + tick builds dread for enemies,
+      satisfaction for player. The outside-in sweep rewards players
+      who aim the cone at clusters. Feels like a western quick-draw.
+      One button press, one decisive moment.
+
+    ux_foundations:
+      - "Anticipation (Williams): the freeze + tick IS the anticipation beat — hold 0.8s"
+      - "Peak-end rule: the sweep IS the peak — each enemy hit should pop with a flash"
+      - "Affordance: cone drawn on screen during aim phase so player sees exactly what is targeted"
+      - "Loss aversion (Kahneman): enemies inside cone 'see it coming' — give enemies a brief flee twitch before hit"
+
+    duration_and_cap:
+      DUEL_CONE_ANGLE: 60.0         # degrees (30° each side of player facing)
+      DUEL_CONE_RANGE: 500.0        # distance in pixels
+      DUEL_FREEZE_DURATION: 0.8     # dramatic pause before sweep
+      DUEL_SWEEP_DURATION: 0.6      # total time for outside-in sweep
+      DUEL_MAX_KILLS: 12            # cap so it doesn't wipe entire field
+
+    cone_direction: >
+      Computed by finding centroid of all enemies within DUEL_CONE_RANGE.
+      Player rotates to face centroid during DUEL_FREEZE_DURATION (go.animate rotation).
+      If no enemies nearby, cone defaults to player movement direction.
+
+    visual_feedback:
+      aim_phase:
+        - "draw_line two rays from player at ±DUEL_CONE_ANGLE/2, length DUEL_CONE_RANGE, color gold (1.0,0.85,0.1,0.8)"
+        - "Enemies inside cone get tint flash vmath.vector4(1,0.3,0.1,1) — targeted warning"
+        - "Player sprite scale punches 1.0→1.3 EASING_OUTBACK during freeze"
+        - "label 'DRAW!' appears above player, fades in 0.3s"
+      sweep_phase:
+        - "Sweep line: a radius line go.animate from DUEL_CONE_RANGE outward to 0 (outside→in)"
+        - "Enemies whose angle is 'passed' by sweep line receive 'kill' message"
+        - "Each kill: hit flash + enemy scale 1.0→1.5→0 (go.animate, EASING_INBACK, 0.2s)"
+      post_sweep:
+        - "Player tint flash gold→white→normal over 0.4s"
+        - "label 'DRAW!' scales up then fades out"
+
+    implementation:
+      no_new_files: >
+        Cone geometry computed in spawner.script pure functions.
+        draw_line handles visual. No new GO files required.
+      new_pure_functions_in_spawner:
+        - "enemies_in_cone(self, origin, dir_angle, half_angle, range) → sorted list by angle desc (outer first)"
+        - "sweep_kill_sequence(self, sorted_enemies, sweep_duration) → timer-based sequential kills"
+      player_movement_changes:
+        - "on_message hash('activate_wild_west'): post to spawner with player pos + dir"
+        - "state.wild_west_active=true during freeze; player input ignored (frozen stance)"
+      spawner_changes:
+        - "on_message hash('activate_wild_west'): start freeze timer, compute cone, animate, then sweep"
+        - "sweep uses self.ww_timer + index-based stagger: kill enemy[i] at t = i*(DUEL_SWEEP_DURATION/count)"
+      angle_math: >
+        local dir = vmath.normalize(centroid - player_pos)
+        local base_angle = math.atan2(dir.y, dir.x)
+        for each enemy: local ea = math.atan2((epos-ppos).y,(epos-ppos).x)
+        local delta = math.abs(ea - base_angle) % (2*math.pi)
+        if delta > math.pi then delta = 2*math.pi - delta end
+        if delta <= half_cone_rad and dist <= RANGE then in_cone = true
+
+    ess_notes:
+      SRP: "cone geometry = pure functions; kill sequence = message timer loop in spawner update"
+      KISS: "no new GO factories; sweep is a timer + sorted kill list iteration"
+      no_physics: "cone check is pure math, no collision masks"
+
+  # ══════════════════════════════════════════════════════════════════
+  # 4. ARTILLERY — diagonal bomb salvo crossing the screen
+  # ══════════════════════════════════════════════════════════════════
+  artillery:
+    tier: "A"
+    status: shipped
+    dev_test_key_actual: { key: key_p, mnemonic: "shipped — already wired in KEY_TO_POWERUP" }
+    one_liner: >
+      Fires ARTY_COUNT bombs in a diagonal line crossing the full screen.
+      Each bomb travels from one edge to the opposite, detonating on arrival
+      or on a staggered timer. Visual: streaks of light → impact flashes.
+
+    player_feeling: >
+      Chaos unleashed. The player watches helplessly beautiful carnage.
+      Multiple simultaneous blast circles stacking = enormous visual payoff.
+      Feels like calling an airstrike. Complements the existing bomb powerup
+      by making it a salvo rather than a single charge.
+
+    ux_foundations:
+      - "Weight (Williams): bombs are heavy — use EASING_INSINE (fast start, slow end = gravity arc)"
+      - "Feedback (Norman): each landing must have the full bomb detonation ring (reuse detonation anim)"
+      - "Miller's Law: 3–5 bombs is the sweet spot — more than 5 and explosions overlap into noise"
+      - "Peak-end: the simultaneous final detonations ARE the peak — stagger so last is latest"
+
+    duration_and_cap:
+      ARTY_COUNT: 4               # number of bombs in salvo (3–5 sweet spot)
+      ARTY_TRAVEL_TIME: 0.9       # seconds each bomb takes to cross screen
+      ARTY_STAGGER: 0.25          # seconds between each bomb launch
+      ARTY_RADIUS_MIN: 120.0      # each artillery bomb has smaller but consistent radius
+      ARTY_RADIUS_MAX: 200.0
+      ARTY_DIAGONAL_ANGLE: 45.0   # degrees — salvo direction (randomized ±10° per session)
+
+    diagonal_path: >
+      Origin: random point on one screen edge (top or left, chosen randomly).
+      Destination: computed from origin + direction vector at ARTY_DIAGONAL_ANGLE for
+      2 × screen_diagonal distance, then clamped to opposite edge.
+      Each successive bomb in the salvo is offset perpendicularly by ~60px from prior.
+
+    visual_feedback:
+      in_flight:
+        - "Each bomb GO uses existing bomb.go but with modified scale 0.7×0.7 (artillery shell smaller)"
+        - "Position animated: go.animate pos from origin to destination, EASING_INSINE, ARTY_TRAVEL_TIME"
+        - "Trail: draw_line each frame from current pos to (current - dir*40) — streak effect"
+        - "No countdown label during flight (too fast to read)"
+      detonation:
+        - "On arrival: trigger full detonation animation (reuse DETONATE_ANIM_DURATION green ring from bomb.script)"
+        - "Stagger arrivals produce overlapping rings — visually spectacular, intentional"
+        - "Screen shake: go.animate player sprite position ±3px pingpong 3× after last impact"
+      launch_signal:
+        - "First bomb launch: player tint flash white→normal 0.15s"
+        - "HUD label 'INCOMING' appears top-center, fades after last impact"
+
+    implementation:
+      reuse_bomb_factory: >
+        artillery uses the existing self.bomb_factory in spawner.script.
+        Each factory.create produces a bomb GO; spawner tracks them in self.bombs table.
+        Artillery bombs self-detonate on arrival (timer = ARTY_TRAVEL_TIME) not BOMB_DURATION.
+      spawner_changes:
+        - "on_message hash('activate_artillery'): launch_timer=0, launch_count=0, set self.arty_active=true"
+        - "tick_artillery(self,dt): increments launch_timer; every ARTY_STAGGER launch one bomb"
+        - "Each bomb created via factory; post config_arty_bomb{travel_time, radius, dest} to bomb component"
+        - "After ARTY_COUNT launches: self.arty_active=false"
+      bomb_script_changes:
+        - "Add on_message hash('config_arty_bomb'): set self.arty_mode=true, self.dest=msg.dest, self.radius=msg.radius"
+        - "In update: if arty_mode, animate position to dest over travel_time then detonate(self)"
+        - "Skip normal countdown blink when arty_mode (no timer label, just flight)"
+      perpendicular_offset: >
+        local perp = vmath.vector3(-math.sin(angle_rad), math.cos(angle_rad), 0)
+        bomb_origin[i] = base_origin + perp * (i * 60)
+        bomb_dest[i]   = base_dest   + perp * (i * 60)
+
+    ess_notes:
+      DRY: "reuse bomb_factory, bomb.go, bomb detonation animation, bomb_detonated message"
+      SRP: "spawner owns launch stagger; bomb.script owns flight + detonation"
+      no_new_go: "artillery is a bomb variant, not a new GO type — arty_mode flag branches behavior"
+      cap_safety: "ARTY_COUNT hard-capped at 6; beyond that radius overlaps exceed full screen"
+
+  # ══════════════════════════════════════════════════════════════════
+  # ROUND 2 — DATA-DRIVEN ADDITIONS (2026-04-22, 48h sample n=355)
+  # ══════════════════════════════════════════════════════════════════
+  # Designed to fill gaps the first 4 (sniper/bt/wild_west/artillery)
+  # do NOT cover. All 4 prior entries are offensive cinematic AOE.
+  # The data demands: defensive relief, window-0 aid, zero-kill rescue.
+  # ──────────────────────────────────────────────────────────────────
+  round_2_data_context:
+    sample: "48h n=355 (buckets 3/4/6) + 168h n=4456 overall"
+    smoking_gun_signals:
+      zero_kill_majority:
+        signal: "p50 kills_per_death = 0 across 4456 runs (overall p25 = 0 too)"
+        meaning: "More than half of all sessions die without scoring a single kill."
+        design_response: "Need at least one powerup with a GUARANTEED kill on activation, no aim required."
+      early_death_dominance:
+        signal: "early_death% = 0.78–0.81 across all buckets 3/4/6"
+        meaning: "Death distribution is not solved by powerup density alone — players need defensive options, not just more offense."
+        design_response: "Need a defensive 'panic button' — pure breathing-room, no kill required."
+      window_0_starvation:
+        signal: "kill_trajectory window 0 (0-5s) mean = 0.27–0.66 kills across buckets"
+        meaning: "First 5 seconds is a kill desert — players have no offensive tool yet."
+        design_response: "Need a starter-aid powerup that triggers immediately on spawn (or first powerup tile is guaranteed to be one)."
+      bucket_3_wins:
+        signal: "bucket 3 survival 22.0s vs bucket 6 18.3s; CIs overlap but trend consistent"
+        meaning: "More powerups = better survival. New powerups should be additive (more options in pool), not replacements."
+      top_voted_pattern:
+        signal: "top_voted_powerups = [wild_west, turret, sniper, berserker]"
+        meaning: "Players prefer AOE/auto/minion mechanics that REMOVE the need to aim. Skill-bypass = fun."
+        design_response: "Every new entry should have an auto-aim or no-aim path."
+
+  # ══════════════════════════════════════════════════════════════════
+  # 5. GRACE — auto-given starter aid (window 0 fix + zero-kill fix)
+  # ══════════════════════════════════════════════════════════════════
+  grace:
+    tier: "S"
+    status: shipped
+    dev_test_key_actual: { key: none, mnemonic: "shipped — auto-rescue, no debug key needed (fires on death qualification)" }
+    one_liner: >
+      Granted automatically the first time a player dies in under 8 seconds
+      with 0 kills. On next spawn: 2.0s invulnerability + auto-magnetize the
+      3 nearest enemies and detonate them in sequence. One-shot per session.
+
+    data_signal:
+      addresses:
+        - "p50 kills_per_death = 0 (n=4456) — guaranteed 3 kills on activation"
+        - "window 0 starvation 0.27–0.66 mean kills — fires inside window 0"
+        - "early_death = 80% — 2s invuln carries through the deadliest moment"
+      principle_cited: "Flow (Schell): challenge must sit above current skill — when below skill floor, hand a guaranteed win."
+
+    player_feeling: >
+      Forgiveness. The game noticed you are struggling and gave you a freebie.
+      First-time players get a "wait, what just happened?" moment that hooks them.
+      Loss aversion (Kahneman) cuts both ways: the second chance feels 2x as
+      valuable as the first life lost.
+
+    ux_foundations:
+      - "Loss aversion (Kahneman): the auto-revive feels 2x as good as the original death felt bad"
+      - "Variable reward (Skinner via Hooked): not every short death earns it — keeps it special"
+      - "Recognition over recall: a clear 'GRACE' label flashes on the new spawn so player knows why they got it"
+      - "Aesthetic: golden tint on player + golden orbital ring during the 2s invuln"
+
+    duration_and_cap:
+      GRACE_TRIGGER_TIME: 8.0      # only triggers if death happened in <= 8s
+      GRACE_TRIGGER_KILLS: 0       # only triggers if kill_count == 0
+      GRACE_INVULN_DURATION: 2.0
+      GRACE_AUTO_KILLS: 3
+      GRACE_KILL_INTERVAL: 0.4     # stagger so it reads as 1-2-3
+      GRACE_PER_SESSION: 1         # absolute cap — never twice in one session
+
+    visual_feedback:
+      activation:
+        - "Player sprite tint to vmath.vector4(1.0,0.85,0.2,1) on respawn"
+        - "label 'GRACE' fades in above player, holds 1.5s, fades out"
+        - "Golden orbital ring (3 sprites) rotates around player at radius 60px during invuln"
+      auto_kills:
+        - "For each of GRACE_AUTO_KILLS: pick nearest enemy, fire a golden bolt (line draw from player to enemy), kill on arrival"
+        - "Each kill: enemy scale punch 1.0→1.4→0 (EASING_INBACK, 0.2s)"
+        - "Stagger by GRACE_KILL_INTERVAL so the 3 hits read as a beat: 1, 2, 3"
+      deactivation:
+        - "Tint reverses to normal over 0.3s"
+        - "Orbital ring scales 1.0→1.4 then alpha to 0 over 0.4s"
+
+    implementation:
+      no_new_files: >
+        Reuse existing draw_line for golden bolts. Reuse sniper-style nearest-enemy
+        selection (or copy the logic — pure function). No new GO factories.
+      session_state_changes:
+        - "session.lua: add session.grace_used (boolean), session.last_run_was_short_zero (boolean)"
+        - "On player_died: if survival<8 AND kills==0 AND not grace_used → set flag for next run"
+      player_movement_changes:
+        - "On init/spawn: if session.grace_pending → broadcast 'activate_grace' to spawner, set state.invuln=true"
+        - "After GRACE_INVULN_DURATION: state.invuln=false, mark session.grace_used=true"
+      spawner_changes:
+        - "on_message hash('activate_grace'): start grace_timer; on each GRACE_KILL_INTERVAL pick nearest enemy → kill"
+      collision_handling: >
+        While state.invuln=true, player_movement enemy collision handler returns early.
+        DRY — reuse the same flag pattern as ironman/ghost.
+
+    ess_notes:
+      SRP: "session.lua owns the trigger condition; spawner owns the kill loop; player_movement owns invuln flag"
+      DRY: "reuse nearest-enemy math, reuse draw_line, reuse invuln pattern from ghost/ironman"
+      KISS: "no new GOs; no new collision masks; one boolean trigger"
+      anti_exploit: "GRACE_PER_SESSION=1 hard cap — can't farm by suiciding repeatedly"
+
+  # ══════════════════════════════════════════════════════════════════
+  # 6. STUN PULSE — defensive emergency button (early-death fix)
+  # ══════════════════════════════════════════════════════════════════
+  stun_pulse:
+    tier: "A"
+    status: pending
+    dev_test_key_suggested: { key: key_lbracket, mnemonic: "[ for pulSe; add to input_binding KEY_LBRACKET when shipping" }
+    one_liner: >
+      A 360° shockwave radiates from player, freezing every on-screen enemy
+      for STUN_FREEZE_DURATION and pushing the closest ones back. No damage,
+      no kills — pure breathing room. Activation is instant (no aim, no charge).
+
+    data_signal:
+      addresses:
+        - "early_death = 78–81% — defensive options are missing from the pool"
+        - "Top-voted bias toward wild_west/sniper (offensive cinematic) — but the death data says players need DEFENSE"
+        - "ice_slow exists but slows; does not freeze nor push — distinct mechanic"
+      principle_cited: "Loss aversion (Kahneman) — preventing a death feels 2x better than scoring an extra kill."
+
+    player_feeling: >
+      Relief. Time stops. The wall of enemies closing in just... pauses.
+      You exhale, reposition, plan. Where wild_west feels heroic, stun_pulse
+      feels like a deep breath. Critical for new players who freeze under pressure.
+
+    ux_foundations:
+      - "Doherty threshold: must trigger inside one frame — emergency buttons cannot have warmup"
+      - "Anticipation reversed (Williams): the 'frozen' moment IS the payoff — exaggerate stillness"
+      - "Color: white-blue shockwave (distinct from ice_slow's cyan tint, distinct from bomb's blue ring)"
+      - "Sound: deep boom + total silence afterward for 0.5s — silence is feedback"
+
+    duration_and_cap:
+      STUN_FREEZE_DURATION: 2.0    # all enemies frozen, no movement, no input
+      STUN_PUSHBACK_RANGE: 200.0   # enemies inside this radius also pushed away
+      STUN_PUSHBACK_SPEED: 600.0   # px/s burst (uses existing PUSHBACK system)
+      STUN_PUSHBACK_DURATION: 0.3
+      STUN_SHOCKWAVE_TRAVEL: 0.25  # visual ring expands over this time
+
+    visual_feedback:
+      shockwave:
+        - "Spawn an expanding white-blue ring centered on player, radius 0 → screen_diagonal over STUN_SHOCKWAVE_TRAVEL"
+        - "Use go.animate scale 0→6, alpha 0.9→0 simultaneously (EASING_OUTQUAD)"
+        - "Reuse circle sprite from bomb pattern; tint white-blue"
+      enemies_frozen:
+        - "All enemies tint to vmath.vector4(0.7,0.85,1.0,1) — pale ice"
+        - "Existing self.frozen flag set true on every enemy (reuse ice mechanism)"
+        - "After STUN_FREEZE_DURATION: tints reverse, frozen flags cleared"
+      player:
+        - "Player sprite scale punches 1.0→1.4→1.0 (EASING_OUTBACK, 0.3s)"
+        - "Brief white tint flash on player at activation (0.1s)"
+      sound: ["stun_boom", "stun_silence", "stun_release"]
+
+    implementation:
+      no_new_files: >
+        Reuses existing self.frozen flag on enemies (already used by ice powerup).
+        Reuses existing PUSHBACK message handler in enemy.script.
+        Only one new GO needed: a circle ring sprite (or reuse bomb's blue ring).
+      reuse_messages:
+        - "enemy.script already handles 'pushback' message via apply_pushback() — reuse"
+        - "self.frozen flag already exists for ice — reuse"
+      spawner_changes:
+        - "on_message hash('activate_stun'): for every active enemy → set frozen=true; if dist<STUN_PUSHBACK_RANGE → send pushback{dir,speed}"
+        - "Schedule unfreeze after STUN_FREEZE_DURATION via timer.delay"
+        - "Spawn the shockwave ring sprite via factory; auto-delete after STUN_SHOCKWAVE_TRAVEL"
+      player_movement_changes:
+        - "on_message hash('activate_stun'): forward to spawner; brief player tint+scale punch"
+      no_kill_logic: "stun_pulse intentionally never kills — keeps it a defensive tool, not a clear-the-field button"
+
+    ess_notes:
+      DRY: "reuses self.frozen + pushback message — zero new mechanics"
+      SRP: "spawner owns the broadcast; enemy.script owns the freeze; player owns the input"
+      KISS: "single message, one ring sprite, one timer"
+      coupling_check: "do NOT also kill — the existing wild_west/bomb cover offensive AOE; this is the defensive niche"
+
+  # ══════════════════════════════════════════════════════════════════
+  # 7. DECOY CLONE — aggro-stealing dummy (defensive niche)
+  # ══════════════════════════════════════════════════════════════════
+  # Replaces what was originally "magnet_vortex" — that concept was found
+  # to duplicate existing main/scene/powerup/blackhole_handler.lua.
+  # Decoy fills a real gap: aggro management. No existing powerup
+  # diverts enemy targeting (ghost makes player invisible, ironman
+  # makes player immune — decoy ADDS a new target instead of removing one).
+  # ──────────────────────────────────────────────────────────────────
+  decoy:
+    tier: "A"
+    status: pending
+    dev_test_key_suggested: { key: key_rbracket, mnemonic: "] for Decoy; add to input_binding KEY_RBRACKET when shipping" }
+    one_liner: >
+      Spawns a stationary clone of the player at a position offset opposite
+      the player's last move direction. Every enemy retargets to the decoy
+      for DECOY_DURATION seconds OR until the decoy absorbs DECOY_HP collisions.
+      No kills — pure aggro redirection.
+
+    data_signal:
+      addresses:
+        - "early_death = 78–81% — defensive aggro-management is missing from the entire 14-powerup pool"
+        - "p25 survival = 5s (n=4456) — players need a moment to disengage and reset position"
+        - "Top-voted ghost (existing) shares the 'lose target' feel — decoy is the active version"
+      gap_filled: "no existing powerup adds an alternate target — only ghost (invisible) and ironman (immune) cover defense"
+      principle_cited: "Loss aversion (Kahneman) — preventing a death feels 2x as good as scoring an extra kill."
+
+    player_feeling: >
+      Trickster relief. Watching every enemy on screen pivot away from you
+      and charge a fake is satisfying in a way no other powerup provides.
+      First-time use produces an "oh, that's clever" reaction. Different
+      emotional flavor from ghost (sneak) or ironman (tank) — this is OUTSMART.
+
+    ux_foundations:
+      - "Recognition over recall: decoy looks IDENTICAL to player (same sprite, same tint) — no learning curve"
+      - "Affordance (Norman): the visible aggro-pivot of every enemy IS the feedback"
+      - "Doherty threshold: enemies retarget within 1 frame of decoy spawn — instant"
+      - "Variance (Koster): decoy placement varies (opposite of last move) — every play feels positional"
+
+    duration_and_cap:
+      DECOY_DURATION: 5.0
+      DECOY_HP: 6                 # absorbs N enemy collisions, then vanishes early
+      DECOY_OFFSET_DISTANCE: 180.0  # spawn distance opposite player's last move direction
+      DECOY_FALLBACK_OFFSET: "vmath.vector3(180,0,0)"  # if last_move is zero
+      DECOY_FADE_IN_TIME: 0.15
+      DECOY_FADE_OUT_TIME: 0.4
+
+    visual_feedback:
+      spawn:
+        - "Spawn decoy.go (player sprite clone) at chosen position"
+        - "Decoy alpha 0→1 over DECOY_FADE_IN_TIME with scale 0.7→1.0 (EASING_OUTBACK)"
+        - "Brief white flash on real player at activation (0.1s) — 'split' visual cue"
+      during:
+        - "Decoy holds position; if enemies hit it, scale punches 1.0→1.15→1.0 + brief red tint"
+        - "Decoy HP bar (3 small segments above decoy) ablate one segment per hit — recognition over recall"
+        - "Real player gets a thin gold outline so player can tell which is which"
+      end:
+        - "On expire: decoy alpha 1→0 + scale 1.0→1.4 over DECOY_FADE_OUT_TIME"
+        - "All enemies retarget back to real player (next frame)"
+
+    implementation:
+      new_files:
+        - "main/scene/powerup/decoy.go      — clone of player_movement.go visuals (no input)"
+        - "main/scene/powerup/decoy_handler.lua — lifecycle + HP tracking (per SRP memory)"
+      enemy_changes:
+        - "enemy.script: add self.decoy_target (id|nil); strategies that target player check decoy_target first"
+        - "Pure helper: get_aggro_target(self) → returns self.decoy_target or self.player_id"
+        - "Replace go.get_position(self.player_id) calls in strategy functions with go.get_position(get_aggro_target(self))"
+      spawner_changes:
+        - "on_message hash('activate_decoy'): compute spawn_pos, call decoy_handler.activate, broadcast 'decoy_spawned' with decoy_id"
+        - "on broadcast 'decoy_spawned': for each enemy → msg.post 'set_decoy_target' with decoy_id"
+        - "on broadcast 'decoy_destroyed': for each enemy → msg.post 'set_decoy_target' with nil"
+      player_movement_changes:
+        - "Track self.last_move_dir (vector3) updated each frame from drag delta"
+        - "on_message hash('powerup_collected') decoy: forward to spawner with player_pos + last_move_dir"
+      decoy_handler_owns:
+        - "spawn position computation (player_pos - normalize(last_move) * DECOY_OFFSET_DISTANCE)"
+        - "HP countdown on collision report from decoy.go"
+        - "Self-destruct on HP=0 OR DECOY_DURATION timeout"
+
+    ess_notes:
+      SRP: "decoy_handler.lua owns lifecycle; enemy.script owns targeting indirection; spawner only orchestrates"
+      DRY: "decoy.go reuses player sprite asset; aggro indirection adds ONE helper function"
+      KISS: "no new physics, no new collision masks — decoy uses same player collision shape"
+      no_kill: "intentionally non-lethal — decoy fills the aggro-redirect niche, not the AOE niche"
+      anti_exploit: "DECOY_HP=6 caps absorption; can't permanently park a decoy in an enemy stream"
+
+  # ══════════════════════════════════════════════════════════════════
+  # 8. WARD — multi-hit shield with visible ablating charges (defense)
+  # ══════════════════════════════════════════════════════════════════
+  # Replaces what was originally "chain_bolt" — that concept was found
+  # to duplicate existing main/scene/powerup/cascade_handler.lua.
+  # Ward fills a real gap: visible ablating defense. ironman is binary
+  # (full immune for 5s), ghost is invisibility (binary, no charges).
+  # Ward is a satisfying limited-resource defense that the player can
+  # FEEL ticking down — peak-end gratification per absorbed hit.
+  # ──────────────────────────────────────────────────────────────────
+  ward:
+    tier: "S"
+    status: shipped
+    dev_test_key_actual: { key: key_v, mnemonic: "shipped — already wired in KEY_TO_POWERUP" }
+    one_liner: >
+      Three orbital orbs spawn around the player. Each orb absorbs one
+      enemy collision and pushes that enemy back at high speed. When all
+      three are consumed, the powerup ends. No timer — duration = WARD_CHARGES.
+
+    data_signal:
+      addresses:
+        - "early_death = 80% — visible defensive resource directly counters early panic"
+        - "p25 survival = 5s — even one absorbed hit at the 5s mark moves the floor"
+        - "ironman binary immunity covers full-duration but feels 'cheap' — ablating charges feel earned"
+      gap_filled: "no existing powerup gives the player a visible, finite, ablating defensive resource"
+      principle_cited: "Peak-end (Kahneman) + Variable reward (Hooked) — each absorbed hit IS a peak; finite charges sustain anticipation."
+
+    player_feeling: >
+      Earned safety. You can SEE the orbs ablate one by one. Each absorption
+      is a moment of relief + a beat of dread (one less left). When the
+      last orb pops, the player is alert and primed — opposite of ironman's
+      "5s of free abandon then sudden vulnerability."
+
+    ux_foundations:
+      - "Recognition over recall: 3 visible orbs = trivially readable charge count"
+      - "Peak-end (Kahneman): each absorption is a discrete peak moment — flash + push + orb-shatter"
+      - "Loss aversion: orbs visibly diminishing creates urgency without a timer label"
+      - "Variance (Koster): each ward could absorb 1, 2, or 3 hits before any other event — outcome varies per run"
+
+    duration_and_cap:
+      WARD_CHARGES: 3
+      WARD_ORB_RADIUS: 50.0           # orbital distance from player
+      WARD_ORB_ROTATION_SPEED: 90.0   # degrees/s
+      WARD_PUSHBACK_SPEED: 700.0      # px/s — uses existing PUSHBACK system
+      WARD_PUSHBACK_DURATION: 0.25
+      WARD_ORB_SHATTER_DURATION: 0.3  # visual on absorption
+
+    visual_feedback:
+      spawn:
+        - "Three orbital orb sprites spawn at player_pos + offset(120°, 240°, 360°) at WARD_ORB_RADIUS"
+        - "Each orb scales 0→1 over 0.2s (EASING_OUTBACK)"
+        - "Cyan-white tint vmath.vector4(0.6,0.85,1.0,0.9) — distinct from gold (grace) and purple (would-be vortex)"
+      during:
+        - "Orbs rotate around player at WARD_ORB_ROTATION_SPEED — visual liveness"
+        - "On absorption: orb scales 1.0→1.5 alpha 1→0 over WARD_ORB_SHATTER_DURATION (EASING_INBACK)"
+        - "Absorbed enemy: receives pushback message with high speed; brief stun (frozen for 0.3s)"
+        - "Player tint flash white on each absorption (0.1s)"
+      end:
+        - "When 3rd orb consumed: brief white flash on player (0.15s) + scale punch 1.0→1.2→1.0"
+        - "Optional: small label '+0' fades out (signal that powerup ended without kill — pure defense)"
+
+    implementation:
+      new_files:
+        - "main/scene/powerup/ward_handler.lua — orb lifecycle + collision detection (per SRP memory)"
+        - "main/scene/powerup/ward_orb.go      — single orb sprite (3 instances spawned per ward)"
+      reuse_messages:
+        - "enemy.script already handles 'pushback' via apply_pushback() — reuse"
+        - "self.frozen flag exists from ice — reuse for the 0.3s stun on absorbed enemy"
+      spawner_changes:
+        - "on_message hash('activate_ward'): call ward_handler.activate(self, message)"
+        - "ward_handler tracks self.ward_orbs = {orb_id, orb_id, orb_id} and self.ward_player_pos_ref"
+        - "spawner update: if ward active → for each orb compute orbital pos = player_pos + rotated_offset(angle)"
+      collision_detection:
+        - "Each orb checks vmath.length(orb_pos - enemy_pos) for every enemy each frame (cheap — at most 3 orbs)"
+        - "On contact (dist < orb_radius + enemy_radius): consume orb, send pushback to enemy, set enemy.frozen for 0.3s"
+      player_movement_changes:
+        - "on_message hash('powerup_collected') ward: forward to spawner"
+        - "Note: ward does NOT set state.invuln — it intercepts via orbs, so player still has normal collision"
+
+    ess_notes:
+      SRP: "ward_handler.lua owns orb lifecycle + absorption logic"
+      DRY: "reuses pushback + frozen mechanics — no new enemy state"
+      KISS: "3 orbs is the entire mechanic — no scaling levels, no upgrade path"
+      no_kill_message: "intentionally non-lethal — ward is pure defense; lethality is what bomb/cascade/laser are for"
+      anti_exploit: "WARD_CHARGES=3 hard cap; orbs are positionally tied to player so cannot be 'parked'"
+
+  # ══════════════════════════════════════════════════════════════════
+  # ROUND 3 — PREFERRED-ARCHETYPE INCREMENTS (2026-04-25, n=619 / 57 votes)
+  # ══════════════════════════════════════════════════════════════════
+  # Voted top-5 shifted decisively to auto-aim / minion / environmental-AOE:
+  #   turret(7), sniper(6), laser(6), ironman(6), blackhole(6).
+  # The "skill-bypass = fun" pattern from round 2 strengthens — players
+  # consistently pick mechanics that REMOVE aim/timing demands. Round 3
+  # designs lean into those archetypes while filling gaps the pool still
+  # has within the preferred space.
+  # ──────────────────────────────────────────────────────────────────
+  round_3_data_context:
+    sample: "72h n=619, 57 votes (largest pool to date)"
+    voted_top_5: ["turret(7)", "sniper(6)", "laser(6)", "ironman(6)", "blackhole(6)"]
+    preferred_archetypes:
+      auto_aim_kill: "sniper, turret — lethal without aim. Players want MORE."
+      environmental_aoe: "laser, blackhole — persistent kill zones. Less common in pool."
+      defensive_offensive_hybrid: "ironman — kills while moving normally. Niche of one."
+    gaps_within_preferred_archetypes:
+      - "No homing-missile swarm (sniper is sequential 1-by-1; cascade chains; bullet_time is linear). NO 'multiple auto-pursuing projectiles'."
+      - "No mobile minion (turret locks player in aim mode; ironman is melee). NO 'fire-and-forget allies that move with you'."
+      - "No periodic-arc environmental (laser is continuous beam; cascade is instant; blackhole is gravity). NO 'persistent center that fires bolts on a clock'."
+    design_response: "Three increments — each targets a documented gap WITHIN a voted-preferred archetype. None duplicate existing handlers (verified vs main/scene/powerup/*)."
+    why_not_buff_existing: "The pool already has 14 powerups; weight-tuning is the current loop. New entries fill mechanic gaps (different feel), not stat gaps (different number). See log id 199 for the current weight rebalance."
+
+  # ══════════════════════════════════════════════════════════════════
+  # 9. HOMING — auto-aim missile swarm (preferred: auto-aim kill)
+  # ══════════════════════════════════════════════════════════════════
+  homing:
+    tier: "S"
+    status: shipped
+    dev_test_key_actual: { key: key_m, mnemonic: "shipped — already wired in KEY_TO_POWERUP" }
+    one_liner: >
+      Spawns HOMING_COUNT missiles around the player that each pursue the
+      nearest enemy and detonate on contact. Missiles curve toward their
+      target with capped turn rate — tracking is visible, not teleport.
+      One press, multiple guaranteed kills, no aim required.
+
+    data_signal:
+      addresses:
+        - "voted #2-5 tied (sniper 6 votes) — players want more auto-aim mechanics"
+        - "voted #1 (turret 7) — players want minions/projectiles that handle targeting"
+        - "p50 kills_per_death = 0 (n=4456 historical) — guaranteed multi-kill on activation"
+      gap_filled: "no parallel-fire homing — sniper is sequential, bullet_time is linear, cascade chains via hops. Distinct visual: simultaneous tracking arcs."
+      principle_cited: "Flow (Schell) — challenge above skill, but hand a guaranteed clean for spectators (pe brief §10)."
+
+    player_feeling: >
+      Power-fantasy with VARIETY. Unlike sniper's cold precision, homing
+      feels like a fireworks finale — multiple bright arcs simultaneously
+      bending toward chaos. Watching N curves all converge is the joy.
+      Different from sniper (slow, single) and bullet_time (twin linear).
+
+    ux_foundations:
+      - "Williams arcs/anticipation — missile tracking curves are the show; never linear"
+      - "Doherty: 100ms acquisition before launch — visible 'lock' tint on each target so player parses what just happened"
+      - "Color palette: orange-red trails (distinct from cyan bt_bullets, gold sniper, white bombs)"
+      - "Spectator §10 readability — N simultaneous arcs survive the 50cm distance test"
+
+    duration_and_cap:
+      HOMING_COUNT: 5             # 4–6 sweet spot per Miller's 7±2; 5 is round-ish
+      HOMING_TRAVEL_TIME_MAX: 1.2 # missile self-destructs if it can't connect
+      HOMING_SPEED: 360.0         # px/s — between bt_bullet (faster) and sniper (instant)
+      HOMING_TURN_RATE: 4.0       # rad/s — visible curve, not 90° pivots
+      HOMING_LAUNCH_STAGGER: 0.06 # seconds between launches — read as a rapid fan, not simultaneous
+      HOMING_LOCK_FLASH_DURATION: 0.18  # target acquisition flash on each enemy
+
+    visual_feedback:
+      activation:
+        - "Player tint flashes orange-red (1.0,0.4,0.1,1) for 0.15s"
+        - "N missile sprites spawn at player_pos, scaled 0→1 over HOMING_LAUNCH_STAGGER * i (fan reveal)"
+        - "Each acquired target gets a 'lock' tint flash (red ring, HOMING_LOCK_FLASH_DURATION) before its missile arrives"
+      in_flight:
+        - "Each missile draws a smoke trail (3-stroke draw_line behind, alpha-fade 0.4→0)"
+        - "Missile orientation rotates to face velocity vector (atan2 each tick)"
+        - "Curve ease: turn_rate cap so the arc is always visible, never instant snap"
+      impact:
+        - "On contact (within 16px enemy collision): post 'kill' to enemy + spawn small ring (32px, 120ms fade)"
+        - "Player tint pulses orange→white per kill (chain feedback)"
+      timeout:
+        - "If a missile can't reach (target died, off-screen): self-destruct at HOMING_TRAVEL_TIME_MAX with a brief puff"
+
+    implementation:
+      new_files:
+        - "main/scene/powerup/homing_missile.go     — small directional sprite + collision"
+        - "main/scene/powerup/homing_handler.lua    — launch staggering, target re-acquisition (per SRP memory)"
+      target_selection:
+        - "On launch: pick the N nearest live enemies (geometry.nearest_enemy reused, called N times with exclude-list)"
+        - "If <N enemies on screen: leftover missiles target the closest, even if duplicated (visible 'overkill' is fine)"
+        - "Per-frame re-acquisition: if assigned target dies mid-flight, find new nearest within 250px or self-destruct"
+      spawner_changes:
+        - "MESSAGE_HANDLERS [hash('activate_homing')] = homing_handler.activate"
+        - "homing_handler tracks self.homing_missiles = { id -> { target_id, age } }"
+        - "On 'homing_hit' from missile: post 'kill' to target, remove missile from registry"
+      reuse:
+        - "geometry.nearest_enemy — already in main/scene/util/geometry.lua"
+        - "kill message + on_enemy_died flow — no changes needed"
+        - "draw_line for trails — same pattern as cascade.script sparks"
+
+    ess_notes:
+      SRP: "homing_handler owns swarm lifecycle; missile.go owns flight + collision report"
+      DRY: "reuses nearest_enemy, kill message, draw_line trails, factory pattern"
+      KISS: "no special turn-rate physics — simple `vel = lerp(vel, target_dir * speed, turn_rate * dt)` + clamp"
+      perf: "max 5 missiles + max 5 trail-strokes/frame = ~30 draw_line calls — well under budget"
+      no_kill_inflation: "HOMING_COUNT=5 cap matches turret early-game equivalent — not a 'win button'"
+
+  # ══════════════════════════════════════════════════════════════════
+  # 10. SWARM — orbital drones that follow + auto-fire (preferred: minion)
+  # ══════════════════════════════════════════════════════════════════
+  swarm:
+    tier: "S"
+    status: shipped
+    dev_test_key_actual: { key: key_s, mnemonic: "shipped — already wired in KEY_TO_POWERUP" }
+    one_liner: >
+      Three small drones spawn and orbit the player. Each drone fires a
+      bullet at the nearest enemy every SWARM_FIRE_INTERVAL seconds for
+      SWARM_DURATION. Player moves normally — drones follow. Distinct from
+      turret (locks player) and ironman (melee, no projectiles).
+
+    data_signal:
+      addresses:
+        - "voted #1 (turret 7) — players love minion-fire archetype"
+        - "voted ironman 6 — players love defensive-while-moving"
+        - "early_death% 77 — sustained passive offense reduces moments of helplessness"
+      gap_filled: "no mobile minion exists. turret locks player; ironman is melee. swarm is fire-and-forget while still controlling movement."
+      principle_cited: "Component pattern (Nystrom) — drone behavior is reusable, parameter-driven; could be the basis for a future ally system."
+
+    player_feeling: >
+      Confidence. Where turret freezes you in a defensive aim crouch, swarm
+      lets you keep dodging while three little assistants handle the work.
+      The hybrid feel — you ARE moving, but you're ALSO dealing damage —
+      hits the same emotional valence as ironman but with projectile range.
+
+    ux_foundations:
+      - "Recognition over recall: 3 drones = trivially countable, like ward orbs"
+      - "Variance (Koster): drone fire targets vary per enemy positioning — no two activations identical"
+      - "Continuous feedback: each drone flash on fire (0.08s tint), bullet trail, kill ring — three peaks per second"
+      - "Anti-clutter: drones are 8x8 px sprites, bullets are 4x4 — never compete with main player sprite"
+
+    duration_and_cap:
+      SWARM_DRONE_COUNT: 3
+      SWARM_DURATION: 8.0
+      SWARM_ORBIT_RADIUS: 70.0           # close to player so drones read as 'with' player
+      SWARM_ORBIT_SPEED: 1.6             # rad/s
+      SWARM_FIRE_INTERVAL: 0.45          # each drone fires every 0.45s — 3 drones = ~6.7 shots/sec total
+      SWARM_BULLET_SPEED: 420.0
+      SWARM_BULLET_RANGE: 350.0          # px — drone won't fire if no enemy in range
+      SWARM_BULLET_DAMAGE_RADIUS: 18.0   # proximity kill threshold
+
+    visual_feedback:
+      spawn:
+        - "3 drone sprites spawn at player_pos, each at orbit angle 120° apart"
+        - "Each drone scale 0→1 over 0.18s (EASING_OUTBACK), staggered by 0.05s"
+        - "Player tint flashes cyan (0.4,0.85,1.0,1) for 0.12s — distinct from ward's softer cyan"
+      orbit:
+        - "Each drone position = player_pos + rotated_offset(angle + t * SWARM_ORBIT_SPEED) * SWARM_ORBIT_RADIUS"
+        - "Drone sprites point outward (rotation tracks orbit tangent) — lifelike, not dead sprites"
+      fire:
+        - "Each drone independently: pick nearest enemy in SWARM_BULLET_RANGE → spawn drone_bullet GO toward target"
+        - "Drone tint pulses 1.5x scale + white tint for 0.08s on each fire — reads as 'breath'"
+        - "Bullet draws a 6-stroke fading trail behind it (white→cyan)"
+      kill:
+        - "On bullet contact (within DAMAGE_RADIUS): post 'kill' + small cyan ring (24px, 100ms)"
+        - "Drone tint pulses orange briefly — chain feedback (you got one)"
+      end:
+        - "After SWARM_DURATION: all drones scale 1→0, alpha 1→0 over 0.4s + drift outward 30px"
+        - "Player tint flashes white briefly to mark transition"
+
+    implementation:
+      new_files:
+        - "main/scene/powerup/swarm_drone.go      — drone sprite + per-drone state"
+        - "main/scene/powerup/swarm_bullet.go     — small fast projectile"
+        - "main/scene/powerup/swarm_handler.lua   — orbit math, fire scheduling (per SRP memory)"
+      reuse:
+        - "geometry.nearest_enemy for per-drone target selection"
+        - "kill message + on_enemy_died — no changes"
+        - "Bullet flow mirrors bullet_time_handler — copy + simplify (no slow-mo)"
+      spawner_changes:
+        - "MESSAGE_HANDLERS [hash('activate_swarm')] = swarm_handler.activate"
+        - "spawner update: if swarm active → swarm_handler.tick(self, dt) updates orbits + fire timers"
+        - "swarm_handler tracks self.swarm = { drones = {id1, id2, id3}, age, fire_timers = {0,0,0} }"
+      collision:
+        - "swarm_bullet.script: pure straight-line travel; checks proximity to live enemies each tick (no physics needed)"
+        - "On hit: post 'swarm_bullet_hit' to spawner with target_id; spawner sends 'kill'"
+
+    ess_notes:
+      SRP: "swarm_handler owns orbit math + fire scheduling; drone.go is presentation; bullet.go is one-shot kill report"
+      DRY: "bullet flow reuses bullet_time pattern with constants only; orbit math reusable for any future orbital powerup (ward already has it — could extract main/scene/util/orbit.lua later)"
+      KISS: "fixed 3 drones, no upgrades, no per-drone state divergence"
+      perf: "3 drones × 1 fire/0.45s × 8s duration × bullet flight = max ~7 bullets alive any frame; cheap"
+      anti_exploit: "single instance — re-picking swarm overrides existing (don't stack multiple sets of orbits)"
+
+  # ══════════════════════════════════════════════════════════════════
+  # 11. TEMPEST — lightning storm (preferred: environmental AOE)
+  # ══════════════════════════════════════════════════════════════════
+  tempest:
+    tier: "A"
+    status: pending
+    dev_test_key_suggested: { key: key_comma, mnemonic: ", for tempesT; add to input_binding KEY_COMMA when shipping (or skip — tempest is low-priority deferred)" }
+    one_liner: >
+      Drops a stationary lightning core at player position. Every TEMPEST_TICK
+      seconds for TEMPEST_DURATION, the core fires N forking arcs to the N
+      nearest enemies in range. Player can leave the core behind and keep
+      moving — strategic placement matters.
+
+    data_signal:
+      addresses:
+        - "voted #2-5 tied (laser 6, blackhole 6) — players love environmental AOE"
+        - "early_death% 77 — placeable hazard lets player set up safe corridors"
+      gap_filled: "no periodic-arc environmental. laser is continuous beam; cascade is one-shot chain; blackhole is gravity."
+      principle_cited: "Spatial reasoning (Schell Lens of Time) — placement decisions deepen with environment-altering powerups."
+
+    player_feeling: >
+      Strategic mastery. Drop core, lead enemies into the danger zone, watch
+      lightning chunk through cluster after cluster on the timer. Different
+      from blackhole (instant pull) and laser (rotates with player) — tempest
+      is a static threat the player CHOOSES to engage with positionally.
+
+    ux_foundations:
+      - "Spatial agency: visible ground placement creates a deliberate decision point (Norman: affordance)"
+      - "Anticipation (Williams): the period between arcs is dramatic tension; the strike IS the payoff"
+      - "Color: yellow-white lightning, distinct from laser cyan + cascade orange + blackhole purple"
+      - "Recognition: a clearly-bounded radius circle + pulsing core = no ambiguity about reach"
+
+    duration_and_cap:
+      TEMPEST_DURATION: 5.0           # seconds the core stays active
+      TEMPEST_TICK: 0.6               # seconds between arc volleys
+      TEMPEST_ARCS_PER_TICK: 4        # number of nearest enemies struck per tick
+      TEMPEST_RANGE: 280.0            # arcs only reach enemies within this radius
+      TEMPEST_FORK_DEPTH: 2           # each primary arc may fork to 1 secondary nearest enemy within 100px
+      TEMPEST_CORE_RADIUS: 18.0       # visual radius of the stationary core
+
+    visual_feedback:
+      placement:
+        - "Core spawns at player_pos at moment of pickup activation"
+        - "Brief screen tint flash yellow-white (0.2s alpha 0.15→0)"
+        - "Player tint flashes white→yellow→white over 0.2s — handing off to the core"
+      core_idle:
+        - "Pulsing yellow-white circle at TEMPEST_CORE_RADIUS, alpha 0.7→1.0→0.7 on 0.5s loop"
+        - "Faint range circle drawn at TEMPEST_RANGE — alpha 0.15, white"
+      arc_strike:
+        - "Pre-strike (0.1s): all targeted enemies tint flash yellow"
+        - "draw_line from core to each target — 3-stroke jagged path (lerp midpoints with random ±10px jitter)"
+        - "Forks: secondary line from primary target to nearest enemy within 100px (TEMPEST_FORK_DEPTH=2)"
+        - "Arcs persist 80ms then fade alpha → 0 over 80ms — flicker-strike feel"
+      kill:
+        - "Targeted enemy receives 'kill' message — uses standard die() animation"
+        - "Brief yellow ring (32px, 100ms) at impact site — chain feedback"
+      end:
+        - "Core scales 1→1.3 then 0 + alpha 1→0 over 0.4s"
+        - "Final big arc burst: 8 random short arcs from core position outward (style flourish)"
+
+    implementation:
+      new_files:
+        - "main/scene/powerup/tempest_core.go      — small pulsing sprite + range marker"
+        - "main/scene/powerup/tempest_handler.lua  — tick scheduling + arc target selection (per SRP memory)"
+      reuse:
+        - "geometry.nearest_enemy for per-tick target selection (cap N)"
+        - "draw_line for arc rendering — pattern shared with cascade chain visuals"
+        - "kill message + on_enemy_died flow"
+      spawner_changes:
+        - "MESSAGE_HANDLERS [hash('activate_tempest')] = tempest_handler.activate"
+        - "spawner update: if tempest active → tempest_handler.tick(self, dt)"
+        - "tempest_handler tracks self.tempest = { core_id, pos, age, tick_timer }"
+      arc_target_selection: |
+        For each tick:
+          local in_range = enemies within TEMPEST_RANGE of core_pos
+          local primary = nearest TEMPEST_ARCS_PER_TICK from in_range, sorted by distance asc
+          for each primary target:
+            kill it, draw arc(core_pos, target_pos)
+            if TEMPEST_FORK_DEPTH > 1:
+              local fork_candidates = enemies within 100px of primary, excluding already-killed-this-tick
+              if #fork_candidates > 0:
+                kill fork_target, draw arc(target_pos, fork_pos)
+      core_persistence: "core stays at original drop position — does NOT follow player; this is the point of differentiation from laser/blackhole"
+
+    ess_notes:
+      SRP: "tempest_handler owns scheduling + selection; core.go owns presentation (idle pulse, range circle)"
+      DRY: "arc rendering reuses cascade-style draw_line; nearest-enemy reuses geometry helper"
+      KISS: "no per-arc charging, no upgrade tiers — just N arcs per tick for D seconds"
+      perf: "~5 arcs/tick * (0.6 / 0.6) = 5 arcs at any moment, each 3-5 strokes = manageable draw_line load"
+      coupling_with_blackhole: "if blackhole is also active, tempest arcs may strike enemies being pulled — additive, intentional fun"
+      anti_exploit: "TEMPEST_DURATION=5 + TICK=0.6 = max 8 ticks * 4 = 32 kills, but realistic ~12-16 kills since enemies are limited; not a screen-wipe"
+
+  # ══════════════════════════════════════════════════════════════════
+  # ROUND 3 INTEGRATION CHECKLIST
+  # ══════════════════════════════════════════════════════════════════
+  round_3_integration:
+    file_touch_map:
+      spawner_script:        [homing, swarm, tempest]
+      player_movement:       [homing, swarm, tempest]
+      enemy_script:          []   # all 3 use existing kill message; no enemy-side changes
+      session_lua:           []
+      powerup_script:        [all — LABELS table]
+      new_scripts_needed:    [homing_handler.lua, swarm_handler.lua, tempest_handler.lua]
+      new_go_needed:         [homing_missile.go, swarm_drone.go, swarm_bullet.go, tempest_core.go]
+      no_changes:            [enemy.script, balance.yaml structure (just add weights)]
+
+    suggested_build_order:
+      1: "Tempest — most differentiated mechanic (placeable static hazard); pure handler logic + one new GO; no enemy changes"
+      2: "Swarm — orbital math is reusable for future ally systems; medium scope (handler + 2 GOs)"
+      3: "Homing — most complex (per-frame target re-acquisition + turn-rate physics); ship after the simpler two land"
+
+    why_this_order:
+      - "Tempest first: validates the periodic-arc visual style without mobile-orbit or homing complexity"
+      - "Swarm second: orbit code carries over from ward; doubles down on minion archetype data shows is liked"
+      - "Homing last: highest implementation risk (per-tick target re-selection + curve physics) — land after the simpler two have validated the architecture"
+
+    pool_weight_starting_proposal:
+      homing:  3   # match sniper at start; promote if voted
+      swarm:   3   # match laser at start; promote if voted
+      tempest: 2   # baseline tier-A; promote if voted top 5
+      total_after_addition: "40 + 8 = 48 — over the 30-40 ceiling, MUST trim existing weights to compensate"
+      trim_candidates: "demote ice 1→0 (drop entirely), wild_west 2→1, berserker 2→1 = -3 total; still 5 over ceiling"
+      decision_required: "either ship one round-3 entry at a time (preserves ceiling) OR formally raise the total_weight_target before merge"
+
+    ux_polish_non_negotiables_unchanged:
+      - "Every powerup: player tint changes within 100ms of pickup (Foundation 1 feedback)"
+      - "Every powerup: powerup.script LABELS entry so pickup label is readable at a glance"
+      - "Every powerup: deactivation reverses all tints/scales (no stale visual state)"
+      - "Every kill event: visible per-enemy hit flash"
+      - "Timer-based powerups: show remaining duration as fading alpha on radius ring or label"
+
+    cross_cutting_anti_duplication_check:
+      homing_vs_sniper: "sniper = sequential 1-by-1 over 8 kills; homing = parallel 5 simultaneous arcs. Visual + cadence distinct."
+      homing_vs_bullet_time: "bullet_time = 2 linear shots in slow-mo cone; homing = 5 curved pursuit lines at normal time. Distinct."
+      homing_vs_cascade: "cascade = chain hops one→one→one; homing = N independent arcs to N targets. Distinct."
+      swarm_vs_turret:   "turret = stationary, locks player input; swarm = mobile, player moves freely. Distinct."
+      swarm_vs_ironman:  "ironman = melee blade arms; swarm = projectile drones with range. Distinct."
+      tempest_vs_laser:  "laser = continuous beam from player; tempest = periodic arcs from a static placed core. Distinct."
+      tempest_vs_blackhole: "blackhole = gravity pull; tempest = strike-without-pull. Distinct."
+      tempest_vs_cascade: "cascade = instant single chain; tempest = repeating arcs over duration. Distinct."
+
+  # ══════════════════════════════════════════════════════════════════
+  # OBSOLETE / SHIPPED ALREADY (kept for design-intent record)
+  # ══════════════════════════════════════════════════════════════════
+  # The two entries below were drafted during round 2 but discovered
+  # to duplicate already-shipped powerups. Preserved as audit trail
+  # of "do not redesign these" — see existing handlers for the canon.
+  # ──────────────────────────────────────────────────────────────────
+  obsolete_chain_bolt:
+    status: obsolete
+    redirect_to: "main/scene/powerup/cascade_handler.lua (chain-hop kills, MAX_DEPTH=4, HOP_RANGE=216)"
+    note: "If 'auto-aim multi-kill' is wanted, BUFF cascade (more hops, larger range) — do not add a parallel powerup."
+
+  obsolete_magnet_vortex:
+    status: obsolete
+    redirect_to: "main/scene/powerup/blackhole_handler.lua (singularity that pulls + spaghettifies enemies)"
+    note: "If 'cluster setup' is wanted, BUFF blackhole (longer pull, wider range) — do not add a parallel powerup."
+
+
+  # ══════════════════════════════════════════════════════════════════
+  # IMPLEMENTATION PRIORITY & INTEGRATION CHECKLIST
+  # ══════════════════════════════════════════════════════════════════
+  integration_checklist:
+    for_each_powerup:
+      - "Add hash('powerup_name') to POWERUP_TYPES in spawner.script line 17"
+      - "Add [hash('powerup_name')] = 'LABEL' to LABELS in powerup.script"
+      - "Add on_message branch in spawner.script on_message for activate_X"
+      - "Add on_message branch in player_movement.script powerup_collected for hash('powerup_name')"
+      - "Add debug key in spawner.script on_input (key_u / key_i / key_o / key_p)"
+      - "Add game_over.gui_script display if powerup affects kill_count or strategy"
+
+    scope_note_2026_04_23: >
+      Entries 1–4 are already shipped — their file_touch_map rows below
+      describe historical work, not work to do. Only the round-2 rows
+      (grace/stun_pulse/decoy/ward) are actionable integration targets.
+
+    file_touch_map:
+      spawner_script:       [grace, stun_pulse, decoy, ward]
+      player_movement:      [grace, stun_pulse, decoy, ward]
+      enemy_script:         [decoy]   # aggro target indirection (get_aggro_target helper)
+      session_lua:          [grace]   # session.grace_used + session.grace_pending state
+      powerup_script:       [all — LABELS table]
+      new_scripts_needed:   [decoy_handler.lua, ward_handler.lua]
+      new_go_needed:        [decoy.go, ward_orb.go]
+      no_new_files:         [grace, stun_pulse]
+
+    suggested_build_order:
+      1: "Stun Pulse — zero new files, addresses 80% early_death directly; reuses self.frozen + pushback"
+      2: "Ward — 2 new files (ward_handler + ward_orb.go) but reuses pushback/frozen; visible ablation = strong UX"
+      3: "Decoy — 2 new files + touches enemy.script targeting; slightly higher risk than ward"
+      4: "Grace — no new files but requires session.lua state + handling for 'first_run_this_session' edge cases"
+
+    data_driven_priority_rationale:
+      ship_first_2:
+        - "stun_pulse: directly attacks 80% early_death (the strongest actionable signal)"
+        - "ward: visible finite defense — moves p25 survival (5s) by giving new players a cushion"
+      ship_next_2:
+        - "decoy: aggro management — a new DEFENSIVE flavor that the pool lacks; ship after ward lands so we can A/B their relative impact on early_death%"
+        - "grace: one-shot auto-revive tied to a specific death cohort (<8s + 0 kills); measure uplift via death_phase before/after"
+      why_not_more_offense:
+        - "p50 kills_per_death = 0 is mostly a WINDOW 0 problem, not a pool problem — cascade + blackhole + bomb already solve scoring once a powerup lands"
+        - "Adding more offensive AOE (chain_bolt/magnet_vortex that were drafted) would have DUPLICATED cascade/blackhole and not moved the survival floor"
+
+    ux_polish_non_negotiables:
+      - "Every powerup: player tint changes within 100ms of pickup (Foundation 1 feedback)"
+      - "Every powerup: powerup.script LABELS entry so pickup label is readable at a glance"
+      - "Every powerup: deactivation reverses all tints/scales (no stale visual state)"
+      - "Every kill event: visible per-enemy hit flash (scale punch + tint) — recognition that it worked"
+      - "Timer-based powerups: show remaining duration as fading alpha on radius ring or label"

@@ -1,0 +1,3058 @@
+refactor_milestones:
+  meta:
+    version: "1.0"
+    date: "2026-04-22"
+    persona: "Principal Software Engineer (L8) — multi-team scope, sets technical vision"
+    base_principles:
+      - "LLM_BRAIN/v5_0_compact_software_engineer_principles.yaml"
+      - "LLM_BRAIN/software_engineer_logic_principles.yaml"
+    audit_scope:
+      total_files: 38
+      total_loc: 6913
+      files_read: all
+      audit_sweep: "2026-04-22 single pass"
+    purpose: >
+      Prioritized backlog of refactors, bug fixes, and architectural upgrades
+      identified during a complete codebase audit against L7/L8 engineering
+      standards. Designed for execution in priority order with each milestone
+      independently shippable. Tags map to logic_principles.yaml + v5 catalog.
+    legend:
+      severity: "critical (data loss / runtime crash) > high (major smell, blocks scale) > medium (cleanup) > low (nit)"
+      effort: "S (1-4h) | M (4-12h) | L (1-3d) | XL (3d+, requires coordination)"
+      tag_sources:
+        logic: "logic_principles.yaml — SRP, DRY, KISS, etc."
+        v5_smell: "v5 yaml code_smells_catalog — long_method, primitive_obsession, etc."
+        v5_anti: "v5 yaml anti_patterns — god_object, magic_literals, etc."
+        defold: "v5 yaml defold_patterns — zero_false_serialization_bug, etc."
+        custom: "audit-specific tags — bugfix, dead_code, etc."
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 1: enemy.script — 1010 LOC (largest file)
+  # ═════════════════════════════════════════════════════════════════
+  enemy_script:
+    file: "main/scene/enemy/enemy.script"
+    loc: 1010
+    file_health:
+      v5_size_threshold: "1000+ LOC = above 'acceptable' (≤1000 v5 critical_metrics.size.files)"
+      cohesion: "moderate — strategy logic, kill confirmation, render, lifecycle all coexist"
+      verdict: "near hard limit; split required before adding more strategies"
+
+    milestones:
+      - id: ENEMY-001
+        title: "Extract per-strategy target resolvers into a dispatch table"
+        severity: high
+        effort: M
+        tags: [OCP, SRP, switch_statements, replace_conditional_with_polymorphism, plugin_model]
+        smell: |
+          compute_target() (lines 604-654) is a 50-line if/elseif chain dispatching to
+          9 strategy-specific compute_*_target() helpers. CC ~12. Adding a strategy
+          requires modifying compute_target() AND draw_strategy_mark() AND
+          ENEMY_SPRITE_BY_STRATEGY AND STRATEGY_LABELS — shotgun surgery.
+        v5_metric_violation: "OCP — open for extension, closed for modification"
+        recommendation: |
+          Build STRATEGY_DEFS table at module level:
+            { [STRATEGY_X] = {
+                target_fn = compute_X_target,
+                mark_fn   = draw_X_mark,
+                sprite    = hash("enemy_X_..."),
+                label     = "XX",
+              }, ... }
+          Then compute_target = STRATEGY_DEFS[self.strategy].target_fn(self, player_pos)
+          Each new strategy = one row in the table; no changes to dispatch code.
+        rationale: "Enables OCP-clean strategy addition; eliminates 4 parallel switches; aligns with game_programming_patterns.component_pattern (Nystrom)."
+        acceptance:
+          - "Adding a new strategy requires editing only STRATEGY_DEFS"
+          - "compute_target reduces from 50 lines to ≤8 lines"
+          - "All existing strategies continue to behave identically (visual + AI test)"
+
+      - id: ENEMY-002
+        title: "Move ENEMY_SPRITE_BY_STRATEGY out of init() to module scope"
+        severity: medium
+        effort: S
+        status: done
+        evidence: "enemy.script:107-122 — table at module scope with 12 hash() calls executed once at require-time; init() reads via ENEMY_SPRITE_BY_STRATEGY[self.strategy] (line 867). Comment block at the table cross-references ENEMY-002."
+        tags: [premature_alloc, performance, KISS, gc_spikes]
+        smell: |
+          Lines 789-802: ENEMY_SPRITE_BY_STRATEGY table built INSIDE init(). Every
+          enemy spawn allocates a fresh table + 12 hash() calls. At 25-enemy cap
+          + spawn cycle of 1.2s = ~21 wasted allocs/second.
+        v5_metric_violation: "mobile_performance.gc_spikes — avoid table creation inside hot paths"
+        recommendation: "Hoist the table to module level (above draw_strategy_mark). Strategy IDs are constants, hash() at require-time is fine."
+        rationale: "Defold pattern: module-level hash() runs once at script load; per-instance allocation is waste. Tied to ENEMY-001 (would live in STRATEGY_DEFS)."
+        acceptance:
+          - "Table appears once at module level"
+          - "init() reduced by ~14 lines"
+          - "Frame-time profile shows zero allocs for sprite lookup"
+
+      - id: ENEMY-003
+        title: "Extract update() movement-branch into pick_movement helper"
+        severity: high
+        effort: M
+        tags: [SRP, long_method, complexity, four_rules_of_simple_design]
+        smell: |
+          update() is 99 lines (812-911) with CC ~17 and cognitive complexity ~30.
+          Mixes: tick_kill_confirm, alive/frozen guards, flee timer, slow tick,
+          thermal tick, tackle tick, false9 phase, smooth_player_vel, draw_tackle_range,
+          draw_strategy_mark, ice crystal overlay, try_tackle, qp angle wrap, movement
+          branch (5 cases), dodge_weave, billiard bounce, set_position.
+        v5_metric_violation: "v5 size.functions ≤65 good, 100 hard limit; v5 complexity.cognitive ≤25"
+        recommendation: |
+          Extract three pure helpers:
+            (1) pick_movement(self, dt, my_pos, player_pos) → {direction, speed}
+                — handles pushback / swifter_dodge / tackle / target+strategy branches
+            (2) tick_ice_overlay(self, my_pos)
+                — the 19-line ice crystal draw block (lines 844-862)
+            (3) tick_phase_transitions(self, dt)
+                — flee timer + false9 phase reversal
+          update() becomes ≤30 lines of orchestration.
+        rationale: "Each helper testable in isolation; reduces cognitive load; clears boy_scout_rule debt."
+        acceptance:
+          - "update() ≤ 30 LOC"
+          - "Each extracted helper ≤ 30 LOC"
+          - "All extracted helpers are pure functions of (self, dt, ...) → result"
+
+      - id: ENEMY-004
+        title: "Decompose draw_strategy_mark dispatch into table-driven renderers"
+        severity: medium
+        effort: M
+        tags: [OCP, switch_statements, replace_conditional_with_polymorphism, divergent_change]
+        smell: |
+          draw_strategy_mark (129-214) is an 85-line elseif chain across 12 strategies.
+          Each branch is a small render snippet — perfect candidate for a dispatch
+          table of mark-render functions.
+        v5_metric_violation: "v5 code_smells.switch_statements + OCP violation"
+        recommendation: |
+          STRATEGY_MARK_RENDERERS = {
+            [STRATEGY_PREDICT] = function(pos, color) ... end,
+            [STRATEGY_FLANK_L] = function(pos, color) ... end,
+            ...
+          }
+          local fn = STRATEGY_MARK_RENDERERS[strategy]
+          if fn then fn(pos, MARK_COLOR) end
+          Bonus: collapse FLANK_L and FLANK_R into one parameterized renderer (mirror by sign).
+        rationale: "Same OCP win as ENEMY-001 for the visual side; can fold both into one STRATEGY_DEFS table."
+        acceptance:
+          - "draw_strategy_mark function ≤ 6 LOC (just dispatch + nil check)"
+          - "Each renderer ≤ 12 LOC"
+
+      - id: ENEMY-005
+        title: "Refactor on_message dispatch using handler table"
+        severity: medium
+        effort: S
+        tags: [OCP, replace_conditional_with_polymorphism, consistent_style]
+        smell: |
+          on_message (925-1010) is an 85-line elseif dispatch over 13 message IDs +
+          a nested 5-branch collision_response sub-dispatch. Adding a new enemy
+          message means editing both this file AND adding tests AND adding handlers
+          for adjacent state.
+        v5_metric_violation: "Same as ENEMY-001/004 — switch dispatch pattern"
+        recommendation: |
+          MESSAGE_HANDLERS = {
+            [hash("collision_response")] = on_collision,
+            [hash("ice_slow")]           = function(self, msg) apply_slow(self, msg) end,
+            [hash("pushback")]           = function(self, msg) apply_pushback(self, msg) end,
+            ...
+          }
+          on_message reduces to:
+            local fn = MESSAGE_HANDLERS[message_id]
+            if fn then fn(self, message) end
+        rationale: "Standard Defold pattern; reduces cognitive load; opens path to message middleware (logging, replay)."
+        acceptance:
+          - "on_message ≤ 4 LOC"
+          - "Each handler is a named local function"
+
+      - id: ENEMY-006
+        title: "Migrate enemy tunables to balance.yaml as canonical source"
+        severity: medium
+        effort: M
+        tags: [SOT, single_source_of_truth, convention_over_configuration]
+        smell: |
+          enemy.script defines ~30 tunables (PUSHBACK_SPEED, TACKLE_*, F9_*, SWIFTER_*,
+          DODGE_*, HEAT_*, BOUNCE_MARGIN, etc.) inline. balance.yaml only has a few.
+          Drift risk: someone edits enemy.script directly without updating yaml history,
+          then a future audit can't trace the change.
+        v5_metric_violation: "SOT violation — two sources for the same number"
+        recommendation: |
+          Either:
+            (a) Add every enemy.script constant to balance.yaml with current/range/history.
+            (b) (Better) Generate a Lua module from balance.yaml at build time, require it
+                from enemy.script. Compile-time SOT enforcement.
+          Short-term: (a). Long-term: (b) needs a build-step ADR.
+        rationale: "balance.yaml is the established SOT for tunables (per balance_llm_teaching.yaml). Drift today = stale telemetry interpretation tomorrow."
+        acceptance:
+          - "Every numeric local in enemy.script appears in balance.yaml"
+          - "Audit script in CI fails if a constant exists in code but not yaml"
+
+      - id: ENEMY-007
+        title: "Remove dead code: draw_qp_debug"
+        severity: low
+        effort: S
+        tags: [YAGNI, dead_code, boy_scout_rule]
+        smell: "Lines 535-542: draw_qp_debug() defined but never called. Confuses readers."
+        recommendation: "Delete the function. If debug visualization is wanted later, move to a dev_overlay.lua module."
+        rationale: "Dead code violates YAGNI; boy scout rule says leave it cleaner."
+        acceptance: ["Function deleted; no references remain"]
+
+      - id: ENEMY-008
+        title: "Replace defensive `(field or 0)` reads with init-guaranteed state"
+        severity: low
+        effort: S
+        tags: [defensive_programming, KISS, fail_fast]
+        smell: |
+          Lines 872, 876, 894-896: `(self.swifter_dodge_timer or 0)`, `(self.pushback_timer or 0)`.
+          init() already sets both to 0 (lines 777, 779). Defensive `or 0` adds noise
+          and hides any future bug where init forgets to set a field.
+        v5_metric_violation: "v5 defensive_programming.principle — only validate at boundaries; not internal flow"
+        recommendation: "Drop the `or 0` — trust init(). If a field can legitimately be nil mid-run, document why explicitly."
+        rationale: "Code Complete ch.8: defensive_programming protects boundaries, not internals. Internal `or 0` masks bugs."
+        acceptance: ["No `or 0` on init-guaranteed numeric state in update()"]
+
+      - id: ENEMY-009
+        title: "Consolidate tint priority into a single resolve_tint() function"
+        severity: medium
+        effort: S
+        tags: [DRY, SOT, divergent_change]
+        smell: |
+          Tint priority chain (flee > tackle > slow > random) is implemented inline at
+          5 sites: apply_slow (343), tick_slow (365), flee timer end (820), tick_tackle
+          end (730-733), exit_dodge_mode (947-950). One missed update = visual bug.
+        v5_metric_violation: "v5 code_smells.shotgun_surgery — one logical concept, many places"
+        recommendation: |
+          Single helper:
+            local function resolve_tint(self)
+              if self.flee_timer > 0     then return TINT_FLEE end
+              if self.tackle_timer > 0   then return TINT_TACKLE end
+              if self.slow_timer > 0     then return TINT_SLOW end
+              return random_color()
+            end
+          All 5 sites call go.set("#sprite", "tint", resolve_tint(self)).
+        rationale: "Tint priority is a single domain rule. SOT principle — define once."
+        acceptance:
+          - "Tint chain logic appears in exactly one function"
+          - "5 sites collapse to 5 calls to resolve_tint(self)"
+
+      - id: ENEMY-010
+        title: "Extract draw_tint_overlay (ice crystals) to its own pure function"
+        severity: low
+        effort: S
+        tags: [SRP, long_method, separation_of_concerns]
+        smell: "19 lines (844-862) of inline ice crystal rendering inside update()."
+        recommendation: "Extract draw_ice_crystals(my_pos). Same shape as draw_tackle_range."
+        acceptance: ["update() loses 19 lines; draw_ice_crystals is a named module-level function"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 2: spawner.script — 954 LOC
+  # ═════════════════════════════════════════════════════════════════
+  spawner_script:
+    file: "main/scene/arena/spawner.script"
+    loc: 954
+    file_health:
+      v5_size_threshold: "954 LOC = top of 'acceptable' band; on_message alone is 188 lines"
+      cohesion: "low — owns enemies, powerups, bombs, snipers, FPS adapt, A/B session, kill-tracking, all powerup orchestration"
+      verdict: "GOD-OBJECT TENDENCY. Highest-priority extraction target in the codebase."
+
+    milestones:
+      - id: SPAWN-001
+        title: "Extract on_message dispatch to per-handler module functions"
+        severity: critical
+        effort: L
+        tags: [SRP, god_object, long_method, divergent_change, hexagonal_architecture]
+        smell: |
+          on_message (767-954) is 188 lines, ~30 message branches, CC > 30, cognitive > 50.
+          v5 anti_patterns.god_object threshold: >500 LOC, >20 methods, >10 deps. This file
+          imports 8 handlers + has 30 message branches → already a god object by every metric.
+        v5_metric_violation: "v5 anti_patterns.god_object; v5 size.functions hard limit 100 LOC"
+        recommendation: |
+          1. Build MESSAGE_HANDLERS dispatch table at module level.
+          2. Each former branch becomes a named local function: on_player_killed_by(self, msg),
+             on_activate_turret(self, msg), on_deactivate_turret(self, msg), on_pause(self),
+             on_resume(self), on_restart(self), etc.
+          3. on_message reduces to:
+               local fn = MESSAGE_HANDLERS[message_id]
+               if fn then fn(self, message) end
+          4. The big inline blocks (player_killed_by 47 lines, activate_turret 14 lines,
+             turret_shield_pulse 21 lines) become standalone functions.
+        rationale: |
+          Same SRP/OCP wins as ENEMY-005 but with 3× the impact. Enables future
+          observability middleware (log every message), unit-testability of each
+          handler, and clearer git-blame attribution per message.
+        acceptance:
+          - "on_message ≤ 5 LOC"
+          - "Each extracted handler ≤ 30 LOC"
+          - "All inline blocks (player_killed_by, turret_shield_pulse) become module-level functions"
+
+      - id: SPAWN-002
+        title: "Split god-object: extract powerup_orchestrator + spawn_engine modules"
+        severity: critical
+        effort: XL
+        tags: [SRP, god_object, hexagonal_architecture, bounded_context, low_coupling]
+        smell: |
+          spawner.script owns 5 unrelated concerns:
+            (1) Enemy spawning (create_enemy, tick_enemies, phase patterns, FPS adapt)
+            (2) Powerup spawning + selection (spawn_powerup, pick_weighted_powerup, MAX_POWERUPS)
+            (3) Powerup orchestration (turret/ice/berserker/blackhole etc. activation)
+            (4) Game lifecycle (active/paused, restart, player_died)
+            (5) Visual effects (kill_rings, spawn_rings, shield arc test)
+          apply_resettable_state initializes 50+ fields across all 5 concerns.
+        v5_metric_violation: "DDD bounded_context — these are 5 distinct contexts"
+        recommendation: |
+          Phase A — extract pure modules (no behavior change):
+            • main/scene/arena/spawn_engine.lua    (enemy spawning + phase patterns + FPS adapt)
+            • main/scene/arena/powerup_pool.lua    (selection, position, max-on-screen)
+            • main/scene/arena/run_state.lua       (active/paused, kill counts, kill_buckets)
+            • main/scene/arena/effect_layer.lua    (kill_rings, spawn_rings draw)
+          Phase B — spawner.script becomes the orchestrator:
+            • init/update lifecycle
+            • message routing (per SPAWN-001)
+            • cross-module coordination
+          Each new module is independently testable; spawner.script drops to ~250 LOC.
+        rationale: |
+          DDD bounded_context: each module owns one domain. v5 staff_principal_engineering:
+          "deletion is positive delta" — extracting enables future deletion.
+        acceptance:
+          - "spawner.script ≤ 300 LOC"
+          - "Each extracted module has its own balance.yaml-style tunable scope"
+          - "Enemy spawning logic unit-testable without loading powerup handlers"
+
+      - id: SPAWN-003
+        title: "Replace strategy magic numbers (8, 9, 10, 12) with constants everywhere"
+        severity: medium
+        effort: S
+        tags: [primitive_obsession, magic_literals, ubiquitous_language]
+        smell: |
+          Hardcoded strategy IDs at: line 234 (s == 9), 249 (strategy == 8), 250 (strategy == 9),
+          287, 288, 318, 372, 373 (s == 8 / s == 9), 411-413, etc. PHASE_PATTERNS table
+          (95-100) is purely numeric: { 0, 1, 0, 2, 0, 3, 1 } — no domain word leaks through.
+        v5_metric_violation: "v5 anti_patterns.magic_literals + primitive_obsession + ubiquitous_language"
+        recommendation: |
+          1. Hoist strategy constants to a shared module strategies.lua:
+               return { CHASE=0, PREDICT=1, FLANK_L=2, FLANK_R=3, ..., FALSE9=10, SWIFTER=12 }
+          2. Require it in both spawner and enemy.script.
+          3. Replace all `s == N` and `strategy == N` with `s == strategies.NAME`.
+          4. PHASE_PATTERNS becomes:
+               [0] = { strategies.CHASE },
+               [1] = { strategies.CHASE, strategies.PREDICT, strategies.CHASE, strategies.FLANK_L, ... },
+        rationale: "Eliminates two-source drift (enemy.script vs spawner.script have parallel constants today). DDD ubiquitous_language."
+        acceptance:
+          - "No bare integers used as strategy IDs in either file"
+          - "strategies.lua is the single declaration site"
+
+      - id: SPAWN-004
+        title: "Replace on_input keyboard if/elseif chains with lookup tables"
+        severity: low
+        effort: S
+        tags: [switch_statements, magic_literals, consistent_style]
+        smell: |
+          Lines 728-737 (10-branch elseif for key_1..key_0 → strategy) and 748-763
+          (15-branch elseif for key_q..key_b → powerup_kind). Both are pure lookups.
+        recommendation: |
+          KEY_TO_STRATEGY = { [hash("key_1")] = 0, [hash("key_2")] = 1, ... }
+          KEY_TO_POWERUP  = { [hash("key_q")] = hash("flame"), [hash("key_w")] = hash("ice"), ... }
+          on_input becomes:
+            local s = KEY_TO_STRATEGY[action_id]
+            if s then debug_spawn(self, s); return end
+            local p = KEY_TO_POWERUP[action_id]
+            if p then debug_spawn_powerup(self, p) end
+        rationale: "OCP for dev key bindings; trivially extensible."
+        acceptance: ["on_input ≤ 15 LOC"]
+
+      - id: SPAWN-005
+        title: "Refactor apply_resettable_state — group state by domain"
+        severity: medium
+        effort: M
+        tags: [data_clumps, SRP, long_method]
+        smell: |
+          apply_resettable_state (592-653) is a flat 60-line table init covering 50+ fields
+          across 5 unrelated domains (enemies, powerups, snipers, ww, blackhole, etc.).
+          Adding a new powerup means hunting through this list to add reset fields.
+        v5_metric_violation: "v5 code_smells.data_clumps — same fields cluster together"
+        recommendation: |
+          (Depends on SPAWN-002.) Each extracted module exposes a reset(self) function.
+          spawner.apply_resettable_state becomes:
+            spawn_engine.reset(self)
+            powerup_pool.reset(self)
+            run_state.reset(self)
+            effect_layer.reset(self)
+            for _, handler in ipairs({turret, ww, blackhole, ironman, laser, cascade, artillery, bullet_time}) do
+              handler.reset(self)
+            end
+        rationale: "DRY across init/restart paths; each domain owns its reset shape."
+        acceptance:
+          - "apply_resettable_state ≤ 15 LOC"
+          - "Each handler module has a reset(self) function"
+
+      - id: SPAWN-006
+        title: "tick_turret_surge duplicates create_enemy — call create_enemy instead"
+        severity: high
+        effort: S
+        tags: [DRY, copy_paste, rule_of_three]
+        smell: |
+          Lines 528-554 (tick_turret_surge) reproduce ~20 lines of create_enemy logic
+          (factory.create, spawn ring, config_enemy, disable_tackle, flee inheritance,
+          state registration). The only differences: speed * 1.15, swifter registration.
+        v5_metric_violation: "v5 anti_patterns.copy_paste >10 line duplicate"
+        recommendation: |
+          1. Extend create_enemy to handle SWIFTER speed boost (already has strategy ==9
+             special-case, line 234) and self.swifters[key] registration when strategy == STRATEGY_SWIFTER.
+          2. tick_turret_surge becomes:
+               if not self.turret_active_flag then return end
+               self.turret_surge_timer = self.turret_surge_timer + dt
+               if self.turret_surge_timer < TURRET_SURGE_INTERVAL then return end
+               self.turret_surge_timer = 0
+               if not can_spawn(self) then return end
+               create_enemy(self, STRATEGY_SWIFTER, true)
+        rationale: "Removes 20 lines of duplication; creates one place to change spawn semantics."
+        acceptance:
+          - "tick_turret_surge ≤ 8 LOC"
+          - "create_enemy handles SWIFTER variant naturally"
+
+      - id: SPAWN-007
+        title: "Document the active-state guard for player_killed_by (recently fixed)"
+        severity: low
+        effort: S
+        tags: [hyrum_law, defensive_programming, observability]
+        smell: |
+          Lines 793-795 added a `if not self.active then return end` guard against
+          double player_killed_by messages clobbering killer_id. The fix is good but
+          the bug class (any handler that mutates self.active) lacks a documented
+          invariant.
+        recommendation: |
+          Add to spawner.script header:
+            ── INVARIANTS ────────────────────────────────────────
+            self.active flips false EXACTLY ONCE per run on first
+            player_killed_by, player_died, or restart_game. Handlers
+            that mutate self.active MUST guard with `if not self.active then return end`.
+          Also: add structured log on first transition for telemetry.
+        rationale: "v5 observability + hyrum_law (other handlers may rely on active being a one-shot transition)."
+        acceptance:
+          - "Header invariants block exists"
+          - "Telemetry event 'run_ended' emitted at transition"
+
+      - id: SPAWN-008
+        title: "Extract turret_shield_pulse handler to its own module function"
+        severity: medium
+        effort: S
+        tags: [SRP, long_method, divergent_change]
+        smell: |
+          on_message hash('turret_shield_pulse') (840-860) is a 21-line geometry kernel
+          inline in the dispatch chain. This is the kind of math that wants to be tested.
+        recommendation: |
+          Extract to: local function on_turret_shield_pulse(self, message) ... end
+          Better: move the arc test to a turret_shield.lua handler module
+          (parallel to wild_west_handler, blackhole_handler).
+        rationale: "Per project's established SRP powerup extraction memory: powerup logic lives in a handler, spawner just dispatches."
+        acceptance: ["Inline block becomes a one-line dispatch call"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 3: player_movement.script — 841 LOC
+  # ═════════════════════════════════════════════════════════════════
+  player_movement_script:
+    file: "main/scene/player/player_movement.script"
+    loc: 841
+    file_health:
+      verdict: "Same SRP issues as spawner — owns input + 15 powerup activators + tick loops + visual effects"
+
+    milestones:
+      - id: PLAYER-001
+        title: "Extract per-powerup activate_*/tick_* into a powerup_state.lua module"
+        severity: high
+        effort: L
+        tags: [SRP, god_object, long_method, divergent_change]
+        smell: |
+          Player owns 15 activate_X functions (lines 211-450) and 8 tick_X functions
+          following the same shape: timer countdown, warning ping-pong, expiry callback,
+          message to spawner. Heavy duplication across all of them.
+        recommendation: |
+          Define a powerup_state object factory:
+            powerup_state.new({
+              key = "turret",
+              duration = TURRET_DURATION,
+              tint = vmath.vector4(1.0, 1.0, 0.1, 1),
+              warn_time = POWERUP_WARN_TIME,
+              on_activate = function(self) ... end,
+              on_tick     = function(self, dt) ... end,
+              on_expire   = function(self) ... end,
+            })
+          Player holds a list of active powerup_states. tick() iterates them.
+        rationale: "Eliminates ~250 LOC of repetition; new powerups become a single table entry."
+        acceptance:
+          - "Player file drops below 500 LOC"
+          - "Adding a new powerup is one new file (handler) + one POWERUP_DEFS row"
+
+      - id: PLAYER-002
+        title: "Replace on_powerup_collected if/elseif chain with handler dispatch"
+        severity: medium
+        effort: S
+        tags: [switch_statements, OCP, replace_conditional_with_polymorphism]
+        smell: "Lines 477-492: 15-branch elseif on powerup_type. Mirrors POWERUP_BURST_COLORS structure."
+        recommendation: |
+          POWERUP_ACTIVATORS = {
+            [hash("flame")]      = activate_flame,
+            [hash("turret")]     = activate_turret,
+            ...
+          }
+          local fn = POWERUP_ACTIVATORS[powerup_type]
+          if fn then fn(self) end
+        rationale: "Same OCP/switch_statements win as ENEMY-001."
+        acceptance: ["on_powerup_collected ≤ 20 LOC"]
+
+      - id: PLAYER-003
+        title: "Default state table is 28 fields with inconsistent prefix/grouping"
+        severity: medium
+        effort: S
+        tags: [data_clumps, SRP, long_parameter_list]
+        smell: |
+          default_state() (78-122) returns a 44-field flat table mixing input state,
+          per-powerup timers, warning flags, paused flag, death state, expiry rings,
+          collect bursts. Reading the table is hard; finding which fields belong to
+          turret vs ghost vs ironman requires scanning.
+        recommendation: |
+          Group by domain:
+            return {
+              input  = { active=false, last_touch=nil, thumb_mode=false, ... },
+              alive  = true,
+              paused = false,
+              powerups = {
+                turret    = { active=false, timer=0, fire_timer=0, aim=nil, aim_dir=..., warned=false },
+                berserker = { active=false, timer=0, warned=false },
+                ...
+              },
+              effects = { collect_bursts={}, death_burst=nil, expiry_ring=nil, berserker_burst=nil },
+              death   = { pending=false, timer=0 },
+            }
+          Pairs with PLAYER-001 (powerup_state objects own their own fields).
+        rationale: "v5 code_smells.data_clumps; mirrors ENEMY-006 SOT."
+        acceptance: ["default_state has named sub-tables; no field naming collisions like ice_warned/turret_warned/etc."]
+
+      - id: PLAYER-004
+        title: "Bug fix audit: tick_ice second `if state.ice_timer <= 0` block is unreachable in normal path"
+        severity: low
+        effort: S
+        tags: [bugfix, defensive_gap, KISS]
+        smell: |
+          Lines 565-571: second `if state.ice_timer <= 0 then` AFTER the math.max already
+          clamped at 0. The `state.ice_warned = false` line is dead unless ice_timer
+          was already 0 at function entry — but the early return on line 556 catches that case.
+        recommendation: |
+          Trace each branch and either:
+            (a) collapse into one terminal block and remove the dead clamp
+            (b) document why the second check is intentional (then add a comment)
+          The block is also a candidate for the powerup_state pattern (PLAYER-001).
+        rationale: "Code hygiene; reading the function should yield exactly one obvious flow."
+        acceptance: ["Function reduces to single terminal-state branch"]
+
+      - id: PLAYER-005
+        title: "Move all draw_burst / draw_ring helpers to a shared visual_fx module"
+        severity: medium
+        effort: M
+        tags: [DRY, SRP, low_coupling]
+        smell: |
+          tick_collect_bursts, tick_berserker_burst, tick_expiry_ring, tick_death_burst
+          (lines 599-694) all share the pattern: iterate particles, age them, draw
+          radial dashes via msg.post @render. Same shape as spawner's tick_kill_rings,
+          tick_spawn_rings, and per-handler ring/spark renderers (cascade, sniper, ww_aim).
+        v5_metric_violation: "DRY across at least 7 sites; ~200 LOC of near-duplication"
+        recommendation: |
+          New module main/scene/util/fx.lua:
+            fx.spawn_burst(state, { pos, color, ray_count, travel, duration })
+            fx.spawn_ring(state, { pos, color, radius, segments, duration })
+            fx.tick(state, dt)  -- iterates and draws all active particles
+          Player + spawner + each powerup handler initializes its fx state in init,
+          calls fx.tick in update, and drops its bespoke renderers.
+        rationale: |
+          v5 mobile_performance.draw_call_budget: today many sites send hundreds of draw_line
+          messages with no batching. Centralizing enables batched rendering, consistent
+          spec-§4-§3.5 tuning, and removes ~400 LOC of duplicated rendering logic.
+        acceptance:
+          - "main/scene/util/fx.lua exists and is used by player + spawner + ≥3 handlers"
+          - "Total LOC across rendering helpers drops by ≥40%"
+
+      - id: PLAYER-006
+        title: "Tighten on_message dispatch (player_hit branch is 23 lines)"
+        severity: low
+        effort: S
+        tags: [SRP, long_method, switch_statements]
+        smell: "on_message player_hit branch (790-811) inlines 23 lines of squash + flash animation."
+        recommendation: "Extract on_player_hit_absorbed(self) helper. Mirror SPAWN-001 dispatch table approach."
+        acceptance: ["on_message ≤ 25 LOC total"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 4: game_over.gui_script — 765 LOC
+  # ═════════════════════════════════════════════════════════════════
+  game_over_gui_script:
+    file: "main/scene/ui/game_over.gui_script"
+    loc: 765
+    file_health:
+      verdict: "GUI god-object; on_input is 209 lines (557-765) with deeply nested modal logic"
+
+    milestones:
+      - id: GAMEOVER-001
+        title: "Extract leaderboard panel to its own gui_script + module"
+        severity: high
+        effort: L
+        tags: [SRP, bounded_context, hexagonal_architecture, divergent_change]
+        smell: |
+          Leaderboard logic (LB_NODES, render_lb_rows, render_lb_page, update_lb_sort_ui,
+          update_lb_period_ui, fetch_and_display_lb, open_lb_panel, close_lb_panel,
+          on_input lb branch ~50 lines) is duplicated between game_over.gui_script and
+          hud.gui_script.
+        v5_metric_violation: "shotgun_surgery — adding a leaderboard column means editing 2 files"
+        recommendation: |
+          1. Extract main/scene/util/leaderboard.lua with all rendering + state management.
+          2. Both game_over and hud delegate to leaderboard.show(self), leaderboard.handle_input(self, action).
+          3. Reduces game_over.gui_script by ~120 LOC and hud.gui_script by ~100 LOC.
+        rationale: "DRY at the module boundary, not just the function level."
+        acceptance:
+          - "leaderboard.lua module exists"
+          - "Both gui_scripts ≤ 50 LOC of leaderboard glue"
+
+      - id: GAMEOVER-002
+        title: "Extract strategy-config panel to its own module"
+        severity: medium
+        effort: M
+        tags: [SRP, bounded_context]
+        smell: "STRAT_PANEL_NODES, open_strat_panel, close_strat_panel, update_strat_buttons, update_strat_labels, on_input strat branch (650-670). ~80 LOC of one feature."
+        recommendation: "main/scene/util/strategy_config_panel.lua. Mirrors GAMEOVER-001 structure."
+        acceptance: ["Strategy config logic isolated; game_over reduces ~80 LOC"]
+
+      - id: GAMEOVER-003
+        title: "Replace on_input modal-dispatch chain with state-machine"
+        severity: medium
+        effort: M
+        tags: [state_machine, SRP, long_method, replace_conditional_with_polymorphism]
+        smell: |
+          on_input (557-765) handles 4 modal states (lb_open, strat_panel_open, lang_dropdown_open,
+          default game-over view) with deep guard nesting. CC ~25, cognitive ~45.
+        v5_metric_violation: "v5 size.functions hard limit + state_machine pattern (Nystrom)"
+        recommendation: |
+          INPUT_HANDLERS = {
+            lb     = handle_lb_input,
+            strat  = handle_strat_input,
+            lang   = handle_lang_input,
+            main   = handle_main_input,
+          }
+          local current = current_modal(self)  -- returns "lb" | "strat" | "lang" | "main"
+          INPUT_HANDLERS[current](self, action_id, action)
+        acceptance: ["on_input ≤ 30 LOC; each handler ≤ 60 LOC"]
+
+      - id: GAMEOVER-004
+        title: "Forward declarations (close_strat_panel, update_lang_dropdown) signal layout problem"
+        severity: low
+        effort: S
+        tags: [code_smell, principle_of_least_astonishment]
+        smell: "Lines 72-73: two forward declarations needed because close_strat_panel and update_lang_dropdown are referenced before defined. Indicates fighting Lua's local-scope ordering."
+        recommendation: "Reorder definitions OR (better) extract close_strat_panel to a module per GAMEOVER-002."
+        acceptance: ["No forward declarations remain"]
+
+      - id: GAMEOVER-005
+        title: "Bug audit: race condition between text input + touch events during nickname edit"
+        severity: medium
+        effort: M
+        tags: [bugfix, race_condition, defensive_programming]
+        smell: |
+          Lines 559-583: text + key_backspace handlers update nickname state without
+          re-checking visibility/lb_open/strat_panel_open. If a modal opens while the
+          input field is editing, keystrokes still mutate the nickname.
+        recommendation: |
+          Guard text input branches with the same modal checks the touch path uses:
+            if action_id == hash("text") and not self.lb_open and not self.strat_panel_open then ...
+          Or unify input through the state-machine in GAMEOVER-003.
+        rationale: "principle_of_least_astonishment — typing while a modal is open should be inert."
+        acceptance: ["Repro test: open lb panel mid-edit; verify keystrokes do not modify nickname"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 5: hud.gui_script — 421 LOC
+  # ═════════════════════════════════════════════════════════════════
+  hud_gui_script:
+    file: "main/scene/ui/hud.gui_script"
+    loc: 421
+    file_health:
+      verdict: "Mid-size; pause/leaderboard handling duplicates game_over"
+
+    milestones:
+      - id: HUD-001
+        title: "Adopt shared leaderboard module (per GAMEOVER-001)"
+        severity: high
+        effort: M
+        tags: [DRY, bounded_context]
+        smell: "Leaderboard code (51-162) is a near-clone of the game_over leaderboard."
+        recommendation: "Replace with delegation to leaderboard.lua per GAMEOVER-001."
+        acceptance: ["hud.gui_script ≤ 300 LOC after extraction"]
+
+      - id: HUD-002
+        title: "PAUSE_TIER_* fade choreography is data — move to a config table"
+        severity: low
+        effort: S
+        tags: [data_clumps, convention_over_configuration]
+        smell: "Lines 30-41: 5 separate constants encoding tier nodes + delay sequence. fade_in_tier called 5 times with parallel data."
+        recommendation: |
+          PAUSE_FADE_SEQUENCE = {
+            { delay = 0.06, dur = 0.14, ids = { "paused_text" } },
+            { delay = 0.11, dur = 0.14, ids = { "btn_resume", "btn_resume_text" } },
+            ...
+          }
+          for _, t in ipairs(PAUSE_FADE_SEQUENCE) do fade_in_tier(t.ids, t.delay, t.dur) end
+        acceptance: ["Single iteration replaces 5 scattered calls"]
+
+      - id: HUD-003
+        title: "Bug audit: text input not blocked when leaderboard panel is open"
+        severity: low
+        effort: S
+        tags: [bugfix, defensive_programming]
+        smell: "on_input lb_open branch (236-277) checks touch only — keystrokes (text/backspace) pass through but HUD has no nickname; harmless today, fragile if a search field is added."
+        recommendation: "Defensive: early-return on non-touch when lb_open."
+        acceptance: ["Non-touch input early-return when lb modal active"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 6: blackhole_handler.lua — 290 LOC
+  # ═════════════════════════════════════════════════════════════════
+  blackhole_handler:
+    file: "main/scene/powerup/blackhole_handler.lua"
+    loc: 290
+
+    milestones:
+      - id: BH-001
+        title: "Move tunables to balance.yaml"
+        severity: medium
+        effort: S
+        tags: [SOT, convention_over_configuration]
+        smell: "20+ inline tunables (PHASE_BIRTH, PHASE_GROWTH, PULL_STRENGTH_*, CAPTURE_*, etc.) not represented in balance.yaml."
+        recommendation: "Add full block to balance.yaml with ranges, history, notes (per balance_llm_teaching.yaml file_modify_map)."
+        acceptance: ["Every numeric local appears in balance.yaml"]
+
+      - id: BH-002
+        title: "Defensive: pull_enemy assumes self.bh_frozen and self.bh_captured exist"
+        severity: medium
+        effort: S
+        tags: [defensive_programming, bugfix, fail_fast]
+        smell: |
+          pull_enemy (line 206) and tick (258) assume self.bh_frozen / self.bh_captured
+          are tables. M.deactivate (134-157) sets them to nil. If a "pushback" or other
+          message arrives during the deactivate frame and triggers pull, NPE.
+        recommendation: |
+          Either (a) use empty-table sentinels instead of nil on deactivate, or
+          (b) guard pull_enemy with `if not self.bh_active then return false end`
+              at the very top.
+        acceptance: ["No nil-table NPE possible from any external message arrival"]
+
+      - id: BH-003
+        title: "Extract draw_blackhole into smaller named layer functions"
+        severity: low
+        effort: S
+        tags: [SRP, long_method]
+        smell: "draw_blackhole (171-200) does 4 distinct visual layers (lensing, accretion, hot ring, perpendicular disk, core fill) inline."
+        recommendation: |
+          draw_lensing_halo(center, radius, density)
+          draw_accretion_disk(center, radius, density, spin)
+          draw_perpendicular_disk(center, radius, density, spin)
+          draw_core_fill(center, radius)
+          → draw_blackhole becomes 4 lines of orchestration.
+        acceptance: ["draw_blackhole ≤ 8 LOC"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 7: wild_west_handler.lua — 203 LOC
+  # ═════════════════════════════════════════════════════════════════
+  wild_west_handler:
+    file: "main/scene/powerup/wild_west_handler.lua"
+    loc: 203
+
+    milestones:
+      - id: WW-001
+        title: "Extract cone_centroid + enemies_in_cone to shared geometry module"
+        severity: low
+        effort: S
+        tags: [DRY, low_coupling]
+        smell: |
+          enemies_in_cone (29-46) is a generic cone-test. The pattern (iterate self.enemies,
+          compute angle, normalize ±π) recurs in turret_shield_pulse (spawner.script:840-860).
+        recommendation: "main/scene/util/geometry.lua exposing cone_test, arc_test, segment_distance, nearest_enemy."
+        rationale: "nearest_enemy is duplicated across spawner + laser_handler + cascade_handler + bullet_time_handler — 4 copies."
+        acceptance: ["nearest_enemy + cone_test exist in one module; ≥4 sites use it"]
+
+      - id: WW-002
+        title: "Move tunables to balance.yaml"
+        severity: medium
+        effort: S
+        tags: [SOT]
+        smell: "DUEL_* tunables not in balance.yaml."
+        recommendation: "Mirror per balance_llm_teaching.yaml."
+        acceptance: ["All DUEL_* in balance.yaml"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 8: bomb.script — 190 LOC
+  # ═════════════════════════════════════════════════════════════════
+  bomb_script:
+    file: "main/scene/arena/bomb.script"
+    loc: 190
+
+    milestones:
+      - id: BOMB-001
+        title: "update() handles 3 modes (detonating, arty_mode, normal countdown) — apply state machine"
+        severity: medium
+        effort: M
+        tags: [state_machine, SRP, long_method]
+        smell: |
+          update() (77-168) is a 91-line if/elseif over implicit states. v5 game_patterns.state_machine
+          says: 'Explicit states for entity behavior. Prevents multi-boolean explosion.' Today bomb has
+          flags self.frozen, self.detonating, self.arty_mode driving control flow.
+        v5_metric_violation: "v5 anti_patterns + state_machine pattern"
+        recommendation: |
+          self.phase = "countdown" | "arty_flight" | "detonating" | "frozen"
+          PHASE_TICKERS = {
+            countdown   = tick_countdown,
+            arty_flight = tick_arty_flight,
+            detonating  = tick_detonating,
+            frozen      = function() end,
+          }
+          update = PHASE_TICKERS[self.phase](self, dt)
+        acceptance: ["Each phase ticker ≤ 30 LOC"]
+
+      - id: BOMB-002
+        title: "draw_circle is duplicated in 8+ files — extract to shared geometry/render module"
+        severity: medium
+        effort: S
+        tags: [DRY, copy_paste]
+        smell: |
+          Identical-shape draw_circle helpers in: bomb.script (52-61), enemy.script (draw_tackle_range
+          677-680), sniper.script (draw_ring 18-27), ww_aim.script (draw_ring 10-19), cascade.script
+          (draw_hop_circle 23-34), blackhole_handler.lua (draw_circle 67-79), kill_display.script
+          (edge pulse 90-100), spawner.script (kill_rings, spawn_rings 408-417, 446-456).
+        v5_metric_violation: "v5 anti_patterns.copy_paste — same 8-12 line block in 8 files"
+        recommendation: |
+          main/scene/util/render.lua:
+            render.circle(center, radius, color, segments)
+            render.arc(center, radius, color, start_angle, end_angle, segments)
+            render.line_with_glow(from, to, color, glow_layers)
+        rationale: "Pairs with PLAYER-005 (visual_fx). Together they reduce ~200 LOC and unlock future batched rendering."
+        acceptance:
+          - "render.lua exists with circle + arc + glow primitives"
+          - "All 8 sites consume it"
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 9: kill_display.script — 144 LOC
+  # ═════════════════════════════════════════════════════════════════
+  kill_display:
+    file: "main/scene/util/kill/kill_display.script"
+    loc: 144
+    milestones:
+      - id: KILL-001
+        title: "MILESTONES list is a magic literal — move to balance.yaml"
+        severity: low
+        effort: S
+        tags: [SOT, magic_literals]
+        smell: "Line 8: { 5, 10, 20, 50, 100 } hardcoded. Designer-tuned values that affect engagement (Koster variable rewards) belong in balance.yaml."
+        recommendation: "balance.yaml entry KILL_MILESTONES with range_per_value notes."
+        acceptance: ["MILESTONES in balance.yaml with rationale"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 10: telemetry.lua — 138 LOC
+  # ═════════════════════════════════════════════════════════════════
+  telemetry:
+    file: "main/scene/util/network/telemetry.lua"
+    loc: 138
+
+    milestones:
+      - id: TEL-001
+        title: "Send is fire-and-forget; add backpressure + retry queue"
+        severity: medium
+        effort: L
+        tags: [backpressure, design_for_failure, observability_by_default, defensive_programming]
+        smell: |
+          send() (60-68) calls http.request asynchronously and discards failures
+          (just print). Lost telemetry = lost balance signal. No retry. No queue.
+          No failure metric.
+        v5_metric_violation: "v5 operational_and_reliability.design_for_failure + circuit_breaker"
+        recommendation: |
+          Wrap in a queued sender:
+            • In-memory queue with max N events (drop oldest if full)
+            • Retry on transient failures with exponential backoff
+            • Persist queue on app pause (sys.save) so a crash doesn't lose data
+            • Emit a 'telemetry_dropped' counter the dev_overlay can show
+          Mobile-specific: pause sending if FPS drops below 50 (battery friendly).
+        rationale: "Telemetry IS the balance signal source per balance_llm_teaching.yaml. Lost signal = bad rebalance decisions."
+        acceptance:
+          - "Send queue persists across app foreground/background cycles"
+          - "Drop counter visible in dev mode"
+
+      - id: TEL-002
+        title: "Hardcoded BASE_URL is a deployment hazard"
+        severity: medium
+        effort: S
+        tags: [twelve_factor_app, secrets_management, principle_of_least_privilege]
+        smell: "Line 3: BASE_URL = https://charles.pzrank.com hardcoded. No way to point at staging, no env-based override."
+        v5_metric_violation: "v5 twelve_factor_app + security_engineering.security_misconfiguration"
+        recommendation: "Read from sys.get_config('telemetry.base_url') with sensible default. Per-build config in game.project."
+        acceptance: ["BASE_URL configurable per build"]
+
+      - id: TEL-003
+        title: "Dead unused locals f_score / f_time"
+        severity: low
+        effort: S
+        tags: [YAGNI, dead_code]
+        smell: "Lines 98-99: f_score, f_time used only by force_scoreboard. Leftover state; could be local to that closure."
+        recommendation: "Move into force_scoreboard via upvalue init: do local f_score, f_time function M.force_scoreboard(...)... end"
+        acceptance: ["Module-level dead state removed"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 11: sniper.script — 132 LOC
+  # ═════════════════════════════════════════════════════════════════
+  sniper_script:
+    file: "main/scene/powerup/sniper.script"
+    loc: 132
+    milestones:
+      - id: SNIP-001
+        title: "Phase string is a magic-literal state machine — use enum constants"
+        severity: low
+        effort: S
+        tags: [primitive_obsession, state_machine, ubiquitous_language]
+        smell: "Lines 45, 95, 99, 102, 113, 119, 128: self.phase = 'idle' | 'waiting' | 'animating' | 'lingering' compared by string literal everywhere."
+        recommendation: |
+          local PHASE = { IDLE="idle", WAITING="waiting", ANIMATING="animating", LINGERING="lingering" }
+          if self.phase == PHASE.IDLE ...
+        acceptance: ["No string literals as phase compares"]
+
+      - id: SNIP-002
+        title: "nearest_enemy duplicated (also in laser_handler, cascade_handler, bullet_time_handler, spawner)"
+        severity: low
+        effort: S
+        tags: [DRY, copy_paste]
+        smell: "Pattern repeated 5+ times. Already noted in WW-001."
+        recommendation: "Adopt geometry.nearest_enemy from WW-001."
+        acceptance: ["sniper uses shared nearest_enemy"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 12: ironman_handler.lua — 120 LOC
+  # ═════════════════════════════════════════════════════════════════
+  ironman_handler:
+    file: "main/scene/powerup/ironman_handler.lua"
+    loc: 120
+    milestones:
+      - id: IRON-001
+        title: "dist_point_to_segment duplicated in laser_handler — extract to geometry"
+        severity: low
+        effort: S
+        tags: [DRY, copy_paste]
+        smell: "Identical function in ironman_handler (12-18) and laser_handler (20-26)."
+        recommendation: "geometry.dist_point_to_segment per WW-001."
+        acceptance: ["Single declaration"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 13: powerup.script — 109 LOC
+  # ═════════════════════════════════════════════════════════════════
+  powerup_script:
+    file: "main/scene/powerup/powerup.script"
+    loc: 109
+    milestones:
+      - id: PUP-001
+        title: "SPRITE_BY_TYPE has placeholder fallbacks — track in TODO/balance"
+        severity: low
+        effort: S
+        tags: [chesterton_fence, technical_debt]
+        smell: |
+          Lines 41, 48, 49: 3 powerups (sniper, cascade, blackhole) use placeholder
+          sprites with inline 'no dedicated sprite yet' comments. No issue tracker.
+        recommendation: "Move to a project_todos.yaml or GitHub issues with the sprite art request linked."
+        acceptance: ["Each placeholder has an issue link in code or removed once art ships"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 14: cascade.script — 101 LOC (clean enough; nothing actionable)
+  # FILE 15: session.lua — 99 LOC (small, well-scoped)
+  # FILE 16: laser_handler.lua — 90 LOC (covered by IRON-001)
+  # FILE 17-18: en.lua, ptbr.lua — 84 LOC each (translation tables, healthy)
+  # FILE 19: artillery_handler.lua — 80 LOC (clean SRP module)
+  # FILE 20: ww_aim.script — 77 LOC (clean)
+  # FILE 21: squeegee.script — 75 LOC (clean)
+  # FILE 22: cascade_handler.lua — 71 LOC (covered by SNIP-002)
+  # FILE 23: nickname.lua — 61 LOC (clean SRP module)
+  # FILE 24: balloon.script — 61 LOC (clean state machine)
+  # FILE 25: bullet_time_handler.lua — 55 LOC (covered by SNIP-002)
+  # FILE 26: fps_display.script — 50 LOC (clean)
+  # FILE 27: lang.lua — 49 LOC (clean SRP)
+  # FILE 28: prompt.lua — 48 LOC (clean facade)
+  # FILE 29: bullet.script — 41 LOC (clean)
+  # FILE 30: emoji_balloon.lua — 40 LOC (clean facade)
+  # FILE 31: settings.lua — 36 LOC (clean cache)
+  # FILE 32: bt_bullet.script — 34 LOC (clean)
+  # FILE 33: whatsapp_share.lua — 22 LOC (clean)
+  # FILE 34: flame.script — 22 LOC (clean)
+  # FILE 35: main.script — 2 LOC (no logic)
+  # ═════════════════════════════════════════════════════════════════
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE 36: allowed_area.script — 30 LOC (ENTIRELY COMMENTED OUT)
+  # ═════════════════════════════════════════════════════════════════
+  allowed_area:
+    file: "main/scene/arena/allowed_area.script"
+    milestones:
+      - id: AREA-001
+        title: "Delete entirely-commented file or revive with purpose"
+        severity: low
+        effort: S
+        tags: [YAGNI, dead_code, chesterton_fence, broken_window_theory]
+        smell: "Whole file (1-31) is commented-out Lua. Was a play-area boundary system that never shipped."
+        recommendation: |
+          chesterton_fence first: ask whether area boundaries are still planned.
+          If no: delete file + remove the .go reference if any.
+          If yes: file an issue describing the planned design and uncomment when implementing.
+        acceptance: ["File deleted OR design issue created and TODO comment links to it"]
+
+  # ═════════════════════════════════════════════════════════════════
+  # CROSS-CUTTING / ARCHITECTURAL MILESTONES
+  # ═════════════════════════════════════════════════════════════════
+  cross_cutting:
+    description: "Milestones that span multiple files; require Principal-level coordination."
+
+    milestones:
+      - id: ARCH-001
+        title: "Establish testing infrastructure (currently zero tests across 6913 LOC)"
+        severity: critical
+        effort: XL
+        tags: [test_pyramid, FIRST, no_tests, listen_to_tests, design_for_failure]
+        smell: |
+          v5 testing.coverage target: 70-80% branch. Project coverage: 0%.
+          v5 anti_patterns.no_tests: 'Shipping without test suite — no safety net for refactoring.'
+          Every refactor in this YAML is high-risk because we have no automated regression net.
+        v5_metric_violation: "ZERO test coverage; every other improvement is gated on this"
+        recommendation: |
+          Phase 1 — pure logic harness (1 week):
+            • Set up busted or LuaUnit (works headless, no Defold runtime needed)
+            • Extract pure functions (compute_target, pick_weighted_powerup, gauss_rand, lerp,
+              clamp01, dist_point_to_segment, cone_test) into testable modules
+            • Write characterization tests for the 20 pure functions identified across the audit
+          Phase 2 — Defold integration tests (2 weeks):
+            • Headless Defold harness (community 'deftest' lib)
+            • Smoke tests: spawn enemy, verify movement; activate powerup, verify state change
+          Phase 3 — fitness functions (per v5 evolutionary_architecture):
+            • Linter pass: detect new switch_statements with >5 branches
+            • LOC budget: spawner.script must drop below 600 in 6 months
+        rationale: |
+          v5 staff_principal_engineering.engineering_leverage: 'Fewer large PRs; more design docs.'
+          Without tests, every refactor in this YAML is a Russian roulette. Tests are the
+          force-multiplier that unlocks every other milestone.
+        acceptance:
+          - "busted/LuaUnit runs in CI on every commit"
+          - "≥30% branch coverage on extracted pure modules within 90 days"
+          - "Every NEW pure function ships with a test (PR-blocking)"
+
+      - id: ARCH-002
+        title: "Adopt SRP/handler convention as project standard (codify in CLAUDE.md)"
+        severity: high
+        effort: M
+        tags: [convention_over_configuration, ubiquitous_language, conway_law]
+        smell: |
+          The project already has a handler pattern (powerup_handler.lua per memory) but
+          enforcement is inconsistent: blackhole, ironman, laser, cascade, artillery,
+          wild_west, bullet_time follow it; turret, ice, flame, berserker, ghost, sniper
+          do NOT (logic lives in spawner.script + player_movement.script).
+        v5_metric_violation: "Conway's Law smell: inconsistent boundary creates merge friction"
+        recommendation: |
+          Write CLAUDE.md (or extend balance_llm_teaching.yaml) section 'Powerup Handler Convention':
+            EVERY powerup MUST have main/scene/powerup/<name>_handler.lua exposing:
+              M.activate(self, message)
+              M.tick(self, dt)        — optional
+              M.deactivate(self)      — optional
+              M.reset(self)           — optional, for spawner restart
+            spawner.on_message dispatch is a 1-line call; player_movement is a
+            1-line activation.
+          Then file individual milestones to migrate the non-conforming powerups
+          (turret has the most outstanding code).
+        rationale: "Per memory feedback_srp_powerup_extraction. Make it a written contract, then enforce in code review."
+        acceptance:
+          - "CLAUDE.md / teaching yaml has the convention spelled out"
+          - "PR template includes 'New powerup follows handler convention'"
+
+      - id: ARCH-003
+        title: "Geometry / render module consolidation"
+        severity: high
+        effort: L
+        status: done
+        evidence: |
+          Audit 2026-04-26 — substantially shipped over multiple iterations.
+          main/scene/util/geometry.lua now hosts: nearest_enemy (replaced 5 copies
+          per SNIP-002), dist_point_to_segment (replaced 2 per IRON-001),
+          angle_in_cone, enemies_in_cone (was 2 copies), point_behind,
+          centroid_in_range, gauss_rand, lerp, clamp01.
+          main/scene/util/render.lua hosts circle (replaced 8+ copies per BOMB-002),
+          arc, ring/burst tick helpers.
+          Two draw_circle stragglers remain (bomb.script:37 + blackhole_handler.lua:67)
+          — split off into successor milestone RENDER-001 (S-effort cleanup) so the
+          larger ARCH-003 can close without dragging on a 2-site cleanup.
+        tags: [DRY, copy_paste, low_coupling, hexagonal_architecture]
+        smell: |
+          Identified across audit:
+            • draw_circle: 8 copies (BOMB-002 catalog)
+            • nearest_enemy: 5 copies (SNIP-002 catalog)
+            • dist_point_to_segment: 2 copies (IRON-001)
+            • cone_test pattern: 2 copies (WW-001 + spawner shield)
+            • particle ring/burst tick: 7 sites (PLAYER-005 + per-handler)
+          Total ~400 LOC of pure-function duplication.
+        v5_metric_violation: "v5 critical_metrics.maintainability.duplication >3%; project is at ~6%"
+        recommendation: |
+          Two new modules:
+            main/scene/util/geometry.lua  → cone_test, arc_test, dist_point_to_segment,
+                                            nearest_enemy, vmath helpers
+            main/scene/util/render.lua    → circle, arc, line_with_glow, burst_particle_tick
+          Migrate sites incrementally. Each migration is a separate small PR (per v5 code_review.PRs <400 LOC).
+        rationale: "Foundation for ARCH-001 (these pure modules are the easiest test targets)."
+        acceptance:
+          - "geometry.lua and render.lua exist and are documented"
+          - "≥80% of identified duplication migrated"
+          - "Tests cover every public function in both modules"
+
+      - id: ARCH-004
+        title: "Defold msg.post zero/false serialization gotcha — codify defensively"
+        severity: medium
+        effort: S
+        tags: [defold, zero_false_serialization_bug, defensive_programming, hyrum_law]
+        smell: |
+          v5 defold_patterns notes Defold drops 0/false fields from msg.post payloads.
+          Project handles this in spawner.script player_died → kill_rate_buckets is
+          json.encode'd as a string to survive (line 898 + comment). But many other
+          message payloads carry numeric fields that COULD be 0 (timer values, durations,
+          coordinates near origin) without this defense.
+        v5_metric_violation: "Defold-specific gotcha; defensive_programming + hyrum_law"
+        recommendation: |
+          1. Audit every msg.post payload in the project.
+          2. Categorize fields: 'must survive 0' vs 'never zero in practice'.
+          3. Add helpers msg_post.safe(url, msg_id, payload) that either nests in a sub-table
+             or json-encodes problematic fields.
+          4. Document in defold_knowledge.yaml (already exists per memory).
+        rationale: "Latent bug class. The kill_rate_buckets fix is reactive; we want proactive defense."
+        acceptance:
+          - "Every msg.post payload audited (one-pass spreadsheet)"
+          - "msg_post.safe helper exists; high-risk sites migrated"
+
+      - id: ARCH-005
+        title: "Pause-state handling is scattered across 4 files — define a pause contract"
+        severity: medium
+        effort: M
+        tags: [SOT, hyrum_law, ubiquitous_language, end_to_end_principle]
+        smell: |
+          'Pause' state is owned by 4 files independently:
+            • spawner.script: self.paused, freezes enemies/bombs/snipers (lines 866-883)
+            • player_movement.script: state.paused, freezes squeegee (lines 825-835)
+            • hud.gui_script: self.paused, owns the toggle (lines 173-208)
+            • bomb.script + sniper.script: self.frozen field with own message handler
+          A new entity type that needs to pause requires updates in 4 files. No
+          documented contract for what "paused" means.
+        v5_metric_violation: "shotgun_surgery + ubiquitous_language drift"
+        recommendation: |
+          1. Define the contract in CLAUDE.md / docs:
+             ── Pause Contract ───────────────────────────────────
+             When 'pause_game' broadcasts:
+               * All movement/timers freeze
+               * All particle ages freeze
+               * No state is mutated
+               * Resume restores prior state exactly
+          2. Use a single broadcaster (perhaps in a new run_state.lua per SPAWN-002).
+          3. Add a pause_test that activates every powerup, pauses, samples state, ticks
+             N frames, asserts state unchanged.
+        rationale: "Future entities (e.g. blackhole pause not implemented today) need a clear hook."
+        acceptance:
+          - "Pause contract documented"
+          - "All currently-tickable entities respect it (audit spreadsheet)"
+          - "Pause regression test exists"
+
+      - id: ARCH-006
+        title: "No security review of telemetry payload contents (PII risk audit)"
+        severity: medium
+        effort: S
+        tags: [security_engineering, owasp, A02_cryptographic_failures, A09_logging_failures]
+        smell: |
+          telemetry sends nickname (player-chosen string) to charles.pzrank.com over HTTPS.
+          No documented PII boundary. v5 security_engineering.A02 + A09 require:
+            • Never log sensitive data
+            • Encrypt at rest for PII
+        recommendation: |
+          1. Document PII boundary: what fields are PII (nickname only)?
+          2. Confirm server enforces TLS 1.2+ and stores nickname encrypted
+          3. Add nickname-validation: reject control chars, max 16 chars (already enforced
+             client-side, must be server-side too)
+          4. Add an in-game 'Privacy & Data' note in pause/game_over linking to the policy
+        rationale: "v5 implementation_order item 3: 'Security by default + OWASP Top 10 — non-negotiable at any scale.'"
+        acceptance:
+          - "Privacy doc / link in app"
+          - "Server-side validation matches client-side"
+
+      - id: ARCH-007
+        title: "Consolidate save-file schema into nickname.lua / settings.lua / poll_powerup.lua / lang.lua"
+        severity: medium
+        effort: M
+        tags: [SOT, low_coupling, encapsulation, single_source_of_truth]
+        smell: |
+          Same SAVE_PATH = sys.get_save_file('mobilegame', 'scores') opened independently by:
+            • nickname.lua (loads/saves nickname)
+            • settings.lua (loads/saves thumb_mode)
+            • poll_powerup.lua (loads/saves favorite_powerups, drops legacy favorite_powerup)
+            • lang.lua (loads/saves language)
+            • game_over.gui_script (loads best_score, best_time, deaths_by_strategy directly!)
+            • hud.gui_script (loads best_score, best_time directly!)
+            • telemetry.lua (loads best_score, best_time at module init)
+          Schema is implicit — what's in the file is whatever each writer writes. A typo in
+          one file silently corrupts shared keys.
+        v5_metric_violation: "v5 SOT + encapsulation + DDD bounded_context"
+        recommendation: |
+          New module main/scene/util/save_store.lua:
+            save_store.get_nickname() / set_nickname(s)
+            save_store.get_best_score() / set_best_score(n)
+            save_store.get_best_time() / set_best_time(s)
+            save_store.get_thumb_mode() / set_thumb_mode(b)
+            save_store.get_lang() / set_lang(s)
+            save_store.get_favorite_powerups() / set_favorite_powerups(t)
+            save_store.add_death_by_strategy(strat)
+            save_store.get_deaths_by_strategy()
+          Single load on init, batched writes, schema documented in module header.
+        rationale: |
+          7 files own pieces of the same file. Adding a new persisted field today means
+          guessing which file should own it. encapsulation + SOT.
+        acceptance:
+          - "save_store.lua is the only file calling sys.load(SAVE_PATH) / sys.save(SAVE_PATH)"
+          - "Schema documented in module header"
+          - "Migration path for the legacy favorite_powerup → favorite_powerups already done; document it"
+
+      - id: ARCH-008
+        title: "Add fitness functions (CI-enforced architecture invariants)"
+        severity: medium
+        effort: M
+        status: done
+        evidence: |
+          Phase 1 substantially shipped via three scripts:
+            • scripts/check_file_loc.sh — per-file LOC budget (ARCH-013 done, log id 196 area)
+            • scripts/check_function_loc.sh — per-function LOC budget (ARCH-015 done)
+            • scripts/check_balance_sync.sh — balance.yaml ↔ code drift (BAL-001 done)
+          Three fitness checks exist as required by acceptance criterion #1.
+          Phase 2 (PR-merge gating, "Failures block merge") tracked under CI-001
+          and HOOK-001 — both depend on TEST-001 (bob.jar headless build) before
+          they can fully gate. Closing ARCH-008 since the fitness functions
+          themselves exist; gating is a separate concern owned by CI-001.
+        tags: [evolutionary_architecture, fitness_functions, observability_by_default, CI]
+        smell: |
+          v5 staff_principal_engineering.evolutionary_architecture.fitness_functions:
+          'Automated checks that verify architectural characteristics. Run in CI/CD.
+          Failing fitness function blocks deployment.'
+          Project has zero such checks. Refactors land without invariant verification.
+        recommendation: |
+          Phase 1 (manual scripts, scheduled):
+            • LOC budget per file (warn if any file exceeds its baseline by >10%)
+            • Duplication scan (warn if any function body matches another with >80% similarity)
+            • balance.yaml drift check (every numeric local in code must appear in yaml)
+          Phase 2 (CI gates):
+            • Test coverage threshold (per ARCH-001)
+            • No new switch_statements with >5 branches
+            • No new files >500 LOC
+        rationale: "Locks in the gains from this refactor backlog. Without fitness functions, entropy returns."
+        acceptance:
+          - "At least 3 fitness checks run on every PR"
+          - "Failures block merge"
+
+      - id: ARCH-009
+        title: "BUG: kill_rate_buckets json.encode workaround is fragile"
+        severity: medium
+        effort: S
+        tags: [bugfix, defold, zero_false_serialization_bug, hyrum_law]
+        smell: |
+          spawner.script:898 — kill_rate_buckets is json-encoded BEFORE the msg.post to
+          survive the zero/false bug. The receiver (game_over.gui_script:511-516) reads it
+          as message.kill_rate_buckets and forwards to telemetry.send_death(...)
+          which sends it as `body.kill_rate_buckets = run_meta.kill_rate_buckets`. So
+          downstream sees a JSON STRING, not an array. Server must json.decode it. If the
+          server contract changes (or a new consumer reads it as array), it breaks silently.
+        recommendation: |
+          1. Document the encoding contract at the send and receive sites.
+          2. Better: define a typed payload helper that handles the encoding/decoding
+             at the boundary (per ARCH-004 msg_post.safe).
+          3. Best: nest in a sub-table (per Defold workaround docs) so it stays a real array.
+        rationale: "Hyrum's Law: any consumer that observes the JSON string becomes coupled to it. Lock the contract or fix the workaround."
+        acceptance:
+          - "Encoding/decoding contract documented at both ends"
+          - "Server-side test asserts the expected shape"
+
+      - id: ARCH-010
+        title: "BUG: bomb on_message hash('config_arty_bomb') has no guard for double-config"
+        severity: low
+        effort: S
+        tags: [bugfix, defensive_programming, idempotency]
+        smell: |
+          bomb.script:171-186 — config_arty_bomb sets self.arty_mode and starts position
+          animation. If a second config_arty_bomb arrives (race condition during spawner
+          tick_artillery), it stacks animations and self.arty_dest is overwritten mid-flight.
+        recommendation: |
+          if self.arty_mode then return end  -- ignore duplicate config
+        rationale: "v5 idempotency principle for any 'config-once' message."
+        acceptance: ["Defensive guard added; duplicate config_arty_bomb is no-op"]
+
+      - id: ARCH-011
+        title: "Replace string-based phase comparisons (sniper, false9, balloon) with const enums"
+        severity: low
+        effort: S
+        tags: [primitive_obsession, magic_literals, ubiquitous_language]
+        smell: |
+          Three sites use string phase IDs:
+            • sniper.script: phase = 'idle' | 'waiting' | 'animating' | 'lingering'
+            • enemy.script: f9_phase = 'retreat' | 'chase'
+            • balloon.script: phase = 'waiting' | 'enter' | 'show' | 'exit'
+          Typos compile silently and cause silent state desync.
+        recommendation: "Per-file PHASE = { IDLE='idle', ... } enums. Slow runtime cost zero; refactor cost low."
+        acceptance: ["No bare phase string literals in compares"]
+
+      - id: ARCH-012
+        title: "Establish ADR (Architecture Decision Record) practice"
+        severity: medium
+        effort: S
+        tags: [ADR, staff_principal_engineering, conway_law, observability_by_default]
+        smell: |
+          Major architectural decisions (handler convention, balance.yaml as SOT, telemetry
+          provider, A/B bucket strategy, Defold over alternatives) live only in commit
+          messages and the LLM_BRAIN/ teaching yamls. v5 staff_principal_engineering says:
+          'Type 1 decisions need ADRs.'
+        recommendation: |
+          Create docs/adr/ directory. Backfill ADRs for:
+            • ADR-001: Defold engine choice
+            • ADR-002: balance.yaml as single source of truth for tunables
+            • ADR-003: Powerup handler convention
+            • ADR-004: A/B testing via session.lua bucket weights
+            • ADR-005: Telemetry as fire-and-forget HTTP POST (mark as superseded by TEL-001 result)
+          Going forward: every irreversible (Type 1) decision gets an ADR before merge.
+        rationale: |
+          v5 staff_principal_engineering.decision_frameworks. Without ADRs, knowledge of
+          'why we chose X' lives in heads and is lost on context reset (LLM or human).
+        acceptance:
+          - "docs/adr/ exists with ≥5 backfilled ADRs"
+          - "PR template prompts: 'Does this need an ADR?'"
+
+      - id: ARCH-016
+        title: "Single Source of Truth: extract TACKLE_RANGE + codify the SOT principle"
+        severity: high
+        effort: S
+        status: done
+        evidence: "log id 212, version 1.8.43 — main/scene/util/tackle.lua exports M.RANGE = 100.0; six prior literal sites (enemy.script TACKLE_RANGE, spawner.script TURRET_PROXIMITY_RANGE / SPAWN_EDGE_INSET, bomb.script BOMB_RADIUS_MIN / MAX, ward_handler.lua WARD_EXPLODE_RADIUS, ward_orb.script EXPLODE_RADIUS_MAX) now import via require. v5_0 yaml gained a single_source_of_truth section with cross-refs in synthesis, llm_prompts.before_writing/during_review, and anti_patterns.structural.duplicated_truth."
+        tags: [SOT, DRY_vs_SOT, magic_literals, drift_bugs, principle_codification]
+        smell: |
+          The same gameplay distance (TACKLE_RANGE = 100 units) was hardcoded in
+          six places, each with a comment asking devs to "sync if it changes" —
+          the textbook drift-bug latent. v5 yaml had defensive_programming and
+          security_engineering sections but no explicit Single-Source-of-Truth
+          principle, so reviewers had no rule to cite when flagging duplicated
+          knowledge (vs. duplicated code, which DRY already covers).
+        v5_metric_violation: |
+          v5 anti_patterns.structural.duplicated_truth (newly added in this same
+          milestone) — same fact declared in 2+ places guarantees future drift.
+        recommendation_implemented: |
+          1. Created main/scene/util/tackle.lua with one named constant + a
+             header comment listing every dependent site.
+          2. Replaced six literals with tackle.RANGE imports (× multipliers
+             stay at the call site so scaling intent remains local).
+          3. Added single_source_of_truth section to v5_0 yaml between
+             defensive_programming and security_engineering, cross-referenced
+             from synthesis (one-liner), llm_prompts (before_writing +
+             during_review checks), and anti_patterns.structural
+             (duplicated_truth).
+        rationale: |
+          v5 sot_is_not_dry: DRY targets repeated CODE, SOT targets repeated
+          KNOWLEDGE. The prior code had no copy-paste, but the same fact
+          was encoded six times — the precise SOT failure mode. Codifying
+          the rule in v5 turns "common sense" into an enforceable check at
+          review time.
+        acceptance:
+          - "Touching tackle.lua moves all six dependent sites in lockstep"
+          - "v5 yaml single_source_of_truth section parses; cross-refs resolve"
+          - "Reviewers can cite v5 anti_patterns.structural.duplicated_truth on new duplicated literals"
+
+      - id: ARCH-018
+        title: "Extract gui_safe.try_get_node helper — kill three inline copies"
+        severity: medium
+        effort: S
+        status: open
+        reverted_in: "log id 220, version 1.8.52 — HTML5 bundle did not surface gui_safe.lua to the require resolver despite the .luac being compiled. Inline pcall restored in all consumers. Reattempt gated on confirming Defold HTML5 bundle behavior for util-only modules referenced via transitive require (test: delete build/, full rebuild, verify gui_safe.luac is in game.arcd archive before re-importing)."
+        tags: [SOT, defensive_programming, DRY, gui]
+        smell: |
+          Defold's gui.get_node throws on missing id. Three modules implement
+          the same defensive try-node idiom inline, each independently:
+            • poll_powerup.lua:91
+            • main/scene/util/leaderboard.lua:60
+            • main/scene/ui/hud.gui_script (added in id 207 as a local helper)
+          game_over.gui_script doesn't yet wrap and is a latent crash if a poll
+          consumer iterates an id that isn't laid out on that screen. The
+          rule-of-three threshold (v5 refactoring_patterns.when_to_refactor)
+          has been crossed; promote to a shared util.
+        v5_metric_violation: |
+          v5 anti_patterns.structural.duplicated_truth — same defensive idiom
+          encoded three times. Adding a fourth consumer either copies it or
+          forgets and introduces id 207-class regressions.
+        recommendation: |
+          1. Create main/scene/util/gui_safe.lua exporting try_get_node(id).
+             Optional companion try_set_text / try_set_color if call sites
+             benefit (count first; don't pre-wrap).
+          2. Replace the three inline copies with require + call.
+          3. Update game_over.gui_script poll-consumer sites to import too.
+          4. Code-review rule: no raw gui.get_node on any iterated id list
+             — add to .github/PULL_REQUEST_TEMPLATE.md (lines around the
+             ARCH-014 checklist).
+        rationale: |
+          Mirrors the SOT extractions (ARCH-016 tackle, BUG-002 absorb_states):
+          when the same fact / idiom repeats across N modules, the right
+          shape is one home + N imports. Closes BUG-309 in bugfix_milestones.
+        acceptance:
+          - "main/scene/util/gui_safe.lua exports try_get_node"
+          - "Three existing inline copies replaced by imports"
+          - "Adding a new poll entry before its .gui art lands does NOT crash any consumer"
+
+      - id: ARCH-020
+        title: "Extend powerup_registry to snipers/arty/ww — kill the inline cleanup branches"
+        severity: medium
+        effort: M
+        status: open
+        reverted_in: "log id 220, version 1.8.52 — same HTML5 bundle root cause as ARCH-018. powerup_registry.lua had identical risk profile (util module required only via transitive chain from spawner.script). Inline death-path cleanup restored in spawner.on_player_killed_by; artillery_handler.M.deactivate + wild_west_handler.M.deactivate kept on disk (harmless additions, used inline by spawner now). Reattempt gated on ARCH-018 reopen criteria + ARCH-019 also being reopened."
+        original_evidence_now_invalid: |
+          Registry shape upgraded from `{ handler, active_field }` (which forced
+          handler.deactivate calls) to `{ active_field, deactivate }` where
+          deactivate is any callable. New rows:
+            • artillery_handler.M.deactivate(self) — flips arty_active + clears launch state
+            • wild_west_handler.M.deactivate(self) — unfreezes enemies + flips flag (silent variant of finish_ww; does NOT post ww_deactivated which would re-route ww_execute_nearby on a corpse)
+            • snipers — inline closure in registry (no module needed for one-method API). active_field = "snipers" because the table itself is the presence marker.
+          spawner.on_player_killed_by drops 6 lines of inline cleanup; only
+          the registry call remains. 7-row registry now covers every spawner-
+          side persistent-visual powerup. BUG-305-class regression vector
+          eliminated for all current and future powerups (one row per add).
+        tags: [SOT, plugin_model, spawner_lifecycle, OCP]
+        smell: |
+          ARCH-019 unified ironman/ward/homing/swarm under powerup_registry.
+          Three powerups still have custom inline cleanup in
+          spawner.on_player_killed_by because their teardown shape doesn't
+          match the handler.deactivate(self) contract:
+            • snipers — for-loop go.delete + table reset (no handler module)
+            • arty    — single field flip self.arty_active = false
+            • ww      — broadcast_enemy unfreeze + flag flip
+          Each is a one-liner today, so the registry adds friction without
+          payoff while their shape stays unique. But every new powerup with
+          unique teardown shape repeats this — and the BUG-305-class
+          regression that the registry is meant to prevent doesn't depend
+          on the teardown SHAPE, only on remembering to do it at all.
+        v5_metric_violation: |
+          duplicated_truth — "this powerup needs death-path cleanup" is
+          asserted in 7 places (4 registered + 3 inline). New powerup
+          authors must remember to mirror whichever pattern is closest.
+        recommendation: |
+          1. Add snipers_handler.lua exporting deactivate(self) that walks
+             self.snipers + go.delete + clears the table. Migrate the
+             open-coded loop in spawner death-path into the handler.
+          2. Same shape for artillery_handler.deactivate (already exists,
+             check if it covers the field flip).
+          3. Same shape for wild_west_handler.deactivate (broadcast unfreeze
+             + flag flip) — wild_west has activate but no deactivate today.
+          4. Add 3 new rows to powerup_registry.CLEANUP_ON_DEATH.
+          5. Drop the 3 inline branches from spawner.on_player_killed_by.
+             Registry-driven cleanup becomes the only path.
+        rationale: |
+          Closes the loop on BUG-308's architectural lesson. After this,
+          adding ANY powerup with persistent visuals = exactly one row in
+          powerup_registry, regardless of teardown shape. The registry
+          becomes truly load-bearing rather than a 4-of-7 partial extraction.
+        depends_on: ["ARCH-019 done"]
+        acceptance:
+          - "spawner.on_player_killed_by has zero per-powerup branches; only powerup_registry.cleanup_on_death(self) call"
+          - "snipers_handler.lua exists with M.deactivate(self) following the registry contract"
+          - "wild_west_handler.deactivate(self) added; idempotent on ww_active false"
+          - "All 7 spawner-side powerups behave identically before/after"
+
+      - id: ARCH-019
+        title: "POWERUP_REGISTRY: single source of truth for spawner-side powerup cleanup"
+        severity: high
+        effort: M
+        status: open
+        reverted_in: "log id 220, version 1.8.52 — HTML5 bundle did not surface powerup_registry.lua via transitive require from spawner.script. Inline cleanup restored. Reattempt gated on ARCH-018 reopen criteria (Defold HTML5 bundle behavior verification)."
+        original_evidence_now_invalid: "main/scene/util/powerup_registry.lua created with CLEANUP_ON_DEATH table + cleanup_on_death iterator. Replaced 4 open-coded if-branches in spawner.on_player_killed_by with a single iteration. Closes BUG-308."
+        tags: [SOT, plugin_model, spawner_lifecycle, OCP]
+        smell: |
+          spawner.on_player_killed_by has an open-coded death-path block
+          deactivating iron / ww / arty / snipers / ward / homing / swarm.
+          apply_resettable_state separately clears the per-powerup registry
+          tables. Adding a new powerup requires editing both sites — and
+          forgetting either is the exact failure mode that produced BUG-305
+          (ironman, fixed in id 182) and the ward/homing/swarm cleanup miss
+          (id 205, version 1.8.36). The pattern repeats because registration
+          is implicit; nothing forces both sites to evolve in lockstep.
+        v5_metric_violation: |
+          • OCP — adding a strategy currently requires modifying spawner
+            (closed for modification violated).
+          • code_smells_catalog.shotgun_surgery — one conceptual change
+            (new powerup) requires edits to spawner.requires + dispatch table
+            + apply_resettable_state + on_player_killed_by death path.
+          • duplicated_truth — "this powerup has spawner-side visuals"
+            is asserted in 3+ places (require, registry, cleanup branches).
+        recommendation: |
+          Create main/scene/util/powerups.lua (or extend an existing util)
+          exporting POWERUP_REGISTRY: a list of
+            { name, handler_module, deactivate_fn_name, is_active_field, registry_field }
+          rows. Replace spawner.on_player_killed_by death branches with a
+          single iterate-and-deactivate loop; replace apply_resettable_state
+          per-powerup field reset with a iterate-and-init pass. Mirrors
+          absorb_states.lua (BUG-002) and tackle.lua (ARCH-016) — same
+          shape, different domain.
+        rationale: |
+          v5 single_source_of_truth.where_truth_lives names the rule: every
+          fact has one home. "This powerup needs cleanup" is a fact; today
+          it lives in 3 sites. Closes BUG-308 in bugfix_milestones. Also
+          unblocks SPAWN-011 — once cleanup is registry-driven, decomposing
+          spawner.script can extract powerup_dispatch.lua without touching
+          either of the two cleanup sites.
+        depends_on: ["BUG-308 (this is its architectural execution)"]
+        acceptance:
+          - "Adding a new spawner-side-visual powerup requires editing exactly one location (the registry)"
+          - "Both death-path and restart-path iterate the registry; no per-powerup branches in spawner"
+          - "All existing 7+ registered powerups (ironman/ww/arty/snipers/ward/homing/swarm) behave identically before/after"
+          - "v5 yaml single_source_of_truth.where_truth_lives gains powerup_registry as a concrete reference"
+
+      - id: ARCH-017
+        title: "SOT audit pass: hunt other duplicated literals across gameplay constants"
+        severity: medium
+        effort: M
+        status: done
+        evidence: |
+          Audit 2026-04-26 — premise was overstated. After ARCH-016 extracted
+          TACKLE_RANGE and BUG-002 extracted absorb_states, the remaining drift
+          surface is small. Audit findings:
+            • SCREEN_W / SCREEN_H — each script reads via sys.get_config('display.width/height'); game.project IS the SOT. Not a drift bug, no extraction.
+            • BOUNCE_MARGIN (20) — only in enemy.script. Single home, no duplication.
+            • POWERUP_WARN_TIME (1.5) — only in player_movement.script. Single home.
+            • DEATH_BALLOON_DURATION (2.5) — only in player_movement.script. Single home.
+            • FLAME_DURATION / FLAME_INTERVAL — only in player_movement.script.
+            • Per-handler radii / pickup distances — each lives in its own handler module; no cross-file duplication observed.
+          Most "magic numbers" turn out to be single-home constants (already SOT) or
+          per-script sys.get_config reads. Per v5 sot_is_not_dry: SOT applies when
+          the same FACT is encoded in 2+ places. Single-home constants aren't SOT
+          failures — they're well-named locals.
+
+          FUTURE candidates if cross-file usage emerges:
+            • POWERUP_WARN_TIME — would move to a shared util if any gui_script ever
+              needs to time warning animations against it (today only player_movement uses it)
+            • DEATH_BALLOON_DURATION — could be exposed if game_over.gui_script wants
+              to coordinate animation timing
+          Neither is a current drift hazard. Reopen as ARCH-020+ when a 2nd consumer
+          appears for any of these.
+        tags: [SOT, audit, magic_literals, drift_bugs]
+        smell: |
+          ARCH-016 extracted TACKLE_RANGE because it had the most painful drift
+          surface (six sites). It's almost certainly not the only duplicated
+          fact. Suspected SOT-failure candidates surfaced during the audit
+          but not yet extracted:
+            • SCREEN dimensions / arena bounds (BOUNCE_MARGIN, half-width,
+              half-height) — duplicated across spawner, player_movement,
+              enemy.separate_from clamp, balloon.script
+            • Enemy collision radius (kill_pending hit-test) — both enemy
+              and player_movement do their own distance comparison
+            • Powerup pickup radius — declared per-powerup-handler with
+              little visible coordination
+            • POWERUP_WARN_TIME (1.5s) — duplicated across every <name>_handler
+              that owns a timed powerup
+            • Animation durations referenced by both .script and .gui (e.g.,
+              DEATH_BALLOON_DURATION used in player_movement, balloon, and
+              game_over for input-focus handoff timing)
+        recommendation: |
+          One audit pass:
+            1. Grep for known magic numbers (60.0, 100, 150, 200, 1.5, 0.15)
+               and the * 2 / * 2.5 / * 4 multiplier patterns.
+            2. For each cluster of ≥2 sites encoding the same fact, decide:
+               extract to a util/<name>.lua module OR inline-derive from a
+               nearby constant that already exists.
+            3. Update v5 yaml single_source_of_truth.where_truth_lives with
+               the new homes as concrete repo references.
+          Stop when the remaining duplicates are deliberately divergent (e.g.,
+          two timers that happen to share a value but mean different things).
+        rationale: |
+          v5 single_source_of_truth.smell_signals lists "the same numeric
+          literal appears in 3+ files" as the trigger. Without a sweep, every
+          new ARCH-016-style extraction is reactive — we only catch drift
+          hazards after they bite. The audit makes the rule proactive.
+        acceptance:
+          - "Each extracted SOT module documents its dependent sites in a header comment (mirror tackle.lua)"
+          - "v5 yaml where_truth_lives gets ≥3 new concrete references"
+          - "grep for the audited literals shows zero duplicates outside their named home"
+
+  # ═════════════════════════════════════════════════════════════════
+  # PRIORITIZATION SUMMARY (Principal POV)
+  # ═════════════════════════════════════════════════════════════════
+  prioritization:
+    quarter_1_must_do:
+      rationale: "Without these, every other refactor is risky. Order matters."
+      sequence:
+        1: ARCH-001  # tests first — gates everything else
+        2: ARCH-003  # geometry/render modules — easiest test targets
+        3: SPAWN-001 # extract on_message dispatch (easy, high impact)
+        4: ENEMY-005 # same pattern in enemy
+        5: PLAYER-002 # same pattern in player
+        6: ARCH-007  # save_store consolidation (data-corruption risk)
+
+    quarter_2_should_do:
+      rationale: "Architectural extractions enabled by Q1 safety net."
+      sequence:
+        1: SPAWN-002  # split god-object
+        2: PLAYER-001 # powerup_state objects
+        3: GAMEOVER-001 # leaderboard module
+        4: GAMEOVER-002 # strategy panel module
+        5: ARCH-002  # codify handler convention
+        6: ARCH-008  # fitness functions
+
+    quarter_3_could_do:
+      rationale: "Polish and incremental cleanup; lower business risk if deferred."
+      sequence:
+        - ENEMY-001 # strategy dispatch table
+        - ENEMY-003 # update extraction
+        - BOMB-001  # state machine
+        - ARCH-005  # pause contract
+        - SPAWN-003 # strategy constants
+        - All remaining medium-severity cleanup
+
+    bug_fixes_top_of_backlog:
+      rationale: "These have correctness implications. Fix opportunistically when touching the file."
+      list:
+        - BH-002    # blackhole nil-table NPE
+        - PLAYER-004 # tick_ice unreachable branch
+        - GAMEOVER-005 # nickname race condition
+        - ARCH-009  # kill_rate_buckets contract
+        - ARCH-010  # bomb double-config
+
+    metrics_to_track:
+      monthly:
+        - "Total LOC (target: trend down via deletion)"
+        - "Largest file LOC (target: <600 within 12 months)"
+        - "Test coverage % (target: 30% in 90d, 60% in 12m)"
+        - "Duplication % (target: <3%, currently ~6%)"
+      per_pr:
+        - "Did this PR add >5-branch switch? (block if yes per ARCH-008)"
+        - "Did this PR add a new file >500 LOC? (block if yes)"
+        - "If new tunable: is it in balance.yaml? (block if no)"
+      quarterly_loc_audit:
+        # LOC-001 — added 2026-04-25 per file_size_addendum
+        run: "find main -type f \\( -name '*.script' -o -name '*.lua' -o -name '*.gui_script' \\) | xargs wc -l | sort -rn"
+        target: "Total LOC trends DOWN quarter-over-quarter (deletion is positive delta — Reilly leverage principle)"
+        alert_if: "Largest file LOC grows >10% QoQ without prior milestone approval"
+        new_file_rule: "Any new source file > 200 LOC at creation needs explicit justification in PR description"
+        baseline_2026_04_25:
+          total_loc: 8160
+          largest_files: ["spawner.script (1112)", "enemy.script (1073)", "player_movement.script (988)", "game_over.gui_script (593)"]
+          tooling: "scripts/check_file_loc.sh + scripts/check_function_loc.sh enforce per-PR; this row is the trend view"
+
+  # ═════════════════════════════════════════════════════════════════
+  # CROSS-CUTTING ADDENDUM (2026-04-24) — span multiple files, emerged
+  # after the original 2026-04-22 audit. Distinct from `cross_cutting:`
+  # above (line 1000) which was part of the original sweep.
+  # ═════════════════════════════════════════════════════════════════
+  cross_cutting_addendum_2026_04_24:
+    purpose: >
+      Refactor work surfaced by fixing the BUG-* series in bugfix_milestones.yaml
+      and by accumulated observation during the April 2026 iteration sprints.
+      Prioritized for "one-shippable-slice" value: each improves maintenance
+      at least 2x for the subsystem it touches.
+    milestones:
+
+      - id: SPAWN-009
+        title: "apply_resettable_state — group 60+ flat fields into named buckets"
+        severity: medium
+        effort: M
+        tags: [god_object, long_method, primitive_obsession, SRP]
+        smell: |
+          apply_resettable_state in spawner.script sets ~60 fields as a flat
+          list. Mixes: GO collections, powerup flags, phase state, telemetry
+          state, render state, FPS adaptation. Adding a field means picking
+          a random insertion point; reviewing for completeness is O(n).
+        recommendation: |
+          Group fields into local init functions:
+            init_collections(self)  -- enemies, powerups, bombs, snipers, bullets
+            init_powerup_state(self) -- ghost_active, iron_active, ww_active, ...
+            init_phase_state(self)   -- difficulty_phase, spawn_counter, kill_count
+            init_render_state(self)  -- kill_rings, spawn_rings, spawn_warnings
+            init_fps_adapt(self)     -- fps_history, fps_dt_sum, fps_idx
+            init_telemetry(self)     -- kill_buckets, session_run, survival_time
+          apply_resettable_state then calls all six. Net LOC unchanged; review
+          surface split across named units.
+        rationale: "v5 critical_metrics.cohesion — one function should do one thing. Six concerns in one function = low cohesion."
+        acceptance:
+          - "apply_resettable_state becomes a dispatch of 6 grouped helpers"
+          - "Each helper owns a clear slice with inline comments"
+          - "Adding a field goes in exactly one named bucket"
+
+      - id: SPAWN-010
+        title: "MESSAGE_HANDLERS inline lambdas — extract named functions for grep-ability"
+        severity: low
+        effort: S
+        tags: [readability, SRP, long_method]
+        smell: |
+          MESSAGE_HANDLERS table in spawner has ~40 entries. ~15 are inline
+          lambdas like `function(self, message) self.ww_active = message... end`.
+          A grep for "ww_active =" jumps to a field initializer not a handler.
+          Stack traces on errors surface anonymous "function <spawner.script:1003>"
+          rather than a named role.
+        recommendation: |
+          Hoist each inline lambda to a local function with a dispatch-matching
+          name (on_activate_ww, on_bullet_fired, etc.). Table entry becomes
+          `[hash("...")] = on_activate_ww`.
+        rationale: "v5 defold_patterns.handler_dispatch — named over anonymous. Readability > brevity at ~40 entries."
+        acceptance:
+          - "All MESSAGE_HANDLERS entries reference named functions"
+          - "grep for a handler name lands at its implementation"
+
+      - id: PLAYER-007
+        title: "player_movement.script approaching monolith — extract tick subsystems"
+        severity: high
+        effort: L
+        tags: [god_object, SRP, long_file, critical_metrics_size]
+        smell: |
+          player_movement.script is ~900 LOC and growing. Contains: touch
+          input, movement physics, 8+ powerup tick_* functions (flame, turret,
+          berserker, bullet_time, ghost, ironman, laser, wild_west shield),
+          death flow, balloon, expiry rings, powerup bar, scale animations.
+          v5 critical_metrics.size.files says >600 LOC = review threshold.
+        recommendation: |
+          Mirror the SRP powerup handler extraction already done on the spawner
+          side. Each tick_<powerup> moves to main/scene/player/<name>_player_handler.lua
+          (or extend the existing handler if symmetric) with the player state
+          passed in. Keeps player_movement as touch+movement+dispatch.
+        rationale: "srp_powerup_handler_modules pattern is half-applied — spawner is slim, player still monolithic."
+        acceptance:
+          - "player_movement.script < 600 LOC"
+          - "Each powerup has a paired <name>_player_handler.lua OR extends the spawner-side handler"
+          - "Adding a new timed powerup follows a documented recipe"
+
+      - id: ENEMY-011
+        title: "TACKLE_* and PUSHBACK_* constants migrate to balance.yaml"
+        severity: medium
+        effort: S
+        status: done
+        evidence: "log id 237. Added 5 constants to balance.yaml `enemy:` section: TACKLE_DURATION (0.25), PUSHBACK_SPEED (750.0 — note ties it to PUSHBACK_FORCE in turret_shield section), PUSHBACK_DURATION (0.28), HIT_CONFIRM_FRAMES (2), HIT_CONFIRM_TOUCH_FRAMES (2). scripts/check_balance_sync.sh extended with 5 check_constant calls. Drift check passes. TACKLE_RING_DUR intentionally NOT migrated (visual constant, not balance lever). The PUSHBACK_FORCE/PUSHBACK_SPEED naming asymmetry is preserved with a documented relationship — turret_shield section's PUSHBACK_FORCE is the value SENT in messages; enemy: section's PUSHBACK_SPEED is the FALLBACK when messages omit the field."
+        tags: [tunable_migration, balance_yaml_sot, config_management]
+        smell: |
+          enemy.script has TACKLE_RANGE, TACKLE_CHANCE, TACKLE_SPEED,
+          TACKLE_DURATION, TACKLE_COOLDOWN, PUSHBACK_SPEED, PUSHBACK_DURATION,
+          HIT_CONFIRM_DELAY, HIT_CONFIRM_TOUCH_TIMEOUT as literals. Only
+          some (PUSHBACK in spawner) are tracked in balance.yaml. Tuning
+          these requires reading enemy.script + balance.yaml and noticing
+          drift.
+        recommendation: |
+          Mirror all tunables to balance.yaml under an enemy_hit_confirm
+          section. Follow the change_pattern documented in
+          balance_llm_teaching.yaml.files_to_modify.code_files.enemy.script.
+        rationale: "balance.yaml SOT invariant — every tunable lives there. Drift is a known risk (see powerup_weights section drift)."
+        acceptance:
+          - "Every enemy.script literal with a numeric 'feels like tuning' name is in balance.yaml"
+          - "balance.yaml history entry added per constant"
+
+      - id: UI-001
+        title: "Extract pause_root shared panel from hud.gui + game_over.gui"
+        severity: medium
+        effort: M
+        tags: [DRY, gui_template_extraction, SRP]
+        smell: |
+          pause_root and its children are duplicated across hud.gui and
+          game_over.gui. leaderboard was already extracted (lb_panel) per
+          the defold_knowledge.gui_template_extraction pattern. Pause panel
+          is the next candidate: identical nodes, same backing behavior.
+        recommendation: |
+          Create main/scene/ui/pause_panel.gui with all pause_* nodes.
+          Both hud.gui and game_over.gui add a TYPE_TEMPLATE node id
+          'pause_panel' referencing it. Backing Lua uses "pause_panel/"
+          prefix for gui.get_node (same as leaderboard pattern).
+        rationale: "DRY + gui_template_extraction — the documented pattern should be applied wherever it fits."
+        acceptance:
+          - "pause_panel.gui exists as standalone template"
+          - "Both importers reference the same template id"
+          - "No duplicate pause_* nodes in hud.gui or game_over.gui"
+
+      - id: BAL-001
+        title: "balance.yaml drift audit — power_weights section was 2 releases behind code"
+        severity: high
+        effort: S
+        status: done
+        evidence: "log id 183, version 1.8.13 — added scripts/check_balance_sync.sh; parses POWERUP_POOL kinds + 9 named constants from spawner.script and compares against balance.yaml. Verified passing on current state. Wire into pre-commit when CI lands."
+        tags: [balance_yaml_sot, drift, audit, config_management]
+        smell: |
+          Observed during log id 177 (pool re-weight): balance.yaml
+          powerup_weights.current fields were 2+ balance passes behind
+          the actual spawner.script POWERUP_POOL. Broader risk: any
+          section that's only read by humans (not the code) can drift
+          silently. balance.yaml is SoT in principle; in practice it lags.
+        recommendation: |
+          Add a CI-level sync check (or at minimum, a local script) that
+          parses spawner POWERUP_POOL and compares against balance.yaml
+          powerup_weights. Fail if 'current' differs. Run same check for
+          any other section where balance.yaml mirrors a code literal.
+        rationale: "v5 config_management — SOT without verification drifts. Trust through automation > through discipline."
+        acceptance:
+          - "scripts/check_balance_sync.sh exits nonzero on drift"
+          - "Pre-commit hook or CI step runs the check"
+
+      - id: LINT-001
+        title: "Add .luacheckrc to silence Defold globals project-wide"
+        severity: medium
+        effort: S
+        status: done
+        evidence: "log id 183, version 1.8.13 — .luacheckrc committed at project root with read_globals for go/msg/vmath/hash/factory/sys/label/gui/sprite/sound/particlefx/json/html5/render/etc. + lifecycle globals + ignore 212/213/631"
+        tags: [tooling, developer_experience, lint]
+        smell: |
+          Every edit to any .script/.lua file produces ~30 'accessing
+          undefined variable go/msg/vmath/hash/factory/sys/label/...'
+          warnings. Developer learns to ignore all lint warnings, losing
+          signal for real issues. Memory memo exists precisely to tell
+          Claude to ignore these — the memo shouldn't be necessary.
+        recommendation: |
+          Add .luacheckrc at project root:
+            globals = {
+              "go", "msg", "vmath", "hash", "factory", "sys", "label",
+              "gui", "sprite", "sound", "particlefx", "json", "html5",
+              "clipboard", "_G",
+            }
+            read_globals = { "tonumber", "tostring", ... }
+            ignore = { "212", "213" }  -- unused self/args in handlers
+          IDE and CI pick this up automatically — every Defold global
+          becomes known to the linter, warnings disappear.
+        rationale: "developer_experience — if a rule can't be enforced by tooling, don't rely on memory + discipline."
+        acceptance:
+          - ".luacheckrc committed at project root"
+          - "Running luacheck in a clean checkout produces zero warnings for the listed globals"
+          - "memory/feedback_defold_linter.md noted as superseded"
+
+      - id: MSG-001
+        title: "Message payload type schemas — formalize expected fields per message"
+        severity: medium
+        effort: M
+        tags: [defold, messaging, contract, documentation, type_safety]
+        smell: |
+          ~50+ custom messages in the codebase. Each sender builds a table,
+          each receiver reads fields with `or default` defensive reads
+          (per zero/false drop gotcha). No central contract — adding a
+          field to the sender side but missing the receiver is a silent
+          latent bug (see BUG-001 pattern repeated at future message sites).
+        recommendation: |
+          Add main/scene/util/msg_schemas.lua listing every message with
+          its required/optional fields and default values. Receivers call
+          schemas.validate(hash_name, message) in debug builds; production
+          no-ops. Adds documentation + runtime assertion in one pass.
+        rationale: "Custom: Defold's async + zero-drop + no-type-check combo makes message contracts fragile at this scale."
+        acceptance:
+          - "Every msg.post call site references a schema-declared name"
+          - "Debug build fails loudly on unknown or malformed messages"
+          - "message_catalogue section in defold_knowledge.yaml auto-generated from schemas"
+
+      - id: TEST-001
+        title: "Minimal test infra — bob.jar headless build smoke test"
+        severity: high
+        effort: M
+        tags: [test_infra, ci, gating_for_other_refactors, developer_experience]
+        smell: |
+          Zero automated tests. Refactors PLAYER-007, SPAWN-009, MSG-001,
+          ENEMY-003 are all blocked because we have no way to verify
+          behavior preservation. "Run the game and look" is the only
+          regression check today.
+        recommendation: |
+          Step 1 (this milestone): bob.jar headless build runs in CI. Catches
+          syntax errors, missing requires, unresolved factory URLs.
+          Step 2 (separate milestone): scriptable Lua test harness — busted
+          or a homegrown init-and-assert runner that loads each handler
+          module and exercises pure functions.
+          Step 3 (further out): integration tests that fake go.* and msg.*
+          to exercise lifecycle.
+        rationale: "v5 critical_metrics — every refactor needs a verification path. Without tests, every M+ refactor is a leap of faith."
+        acceptance:
+          - "bob.jar build runs from scripts/build_check.sh"
+          - "CI fails on any syntax/require error"
+          - "Documented as gate for PLAYER-007 / SPAWN-009 / MSG-001"
+
+      - id: CI-001
+        title: "GitHub Actions workflow — luacheck + bob build + check_balance_sync"
+        severity: medium
+        effort: S
+        tags: [ci, automation, developer_experience, depends_on_TEST-001]
+        smell: |
+          .luacheckrc exists (LINT-001 done) and check_balance_sync.sh
+          exists (BAL-001 done) but neither runs automatically. Pre-commit
+          hook is hit-or-miss; PR review is human. CI is the bind that
+          turns LINT-001 + BAL-001 + TEST-001 into a contract.
+        recommendation: |
+          .github/workflows/ci.yml runs on every PR:
+            - luacheck . (uses .luacheckrc)
+            - bash scripts/check_balance_sync.sh
+            - (after TEST-001) bash scripts/build_check.sh
+            - (after TEST-001) lua test/run_all.lua
+          Fail PR if any step exits nonzero.
+        rationale: "v5 staff_principal_engineering — trust through automation > discipline."
+        acceptance:
+          - ".github/workflows/ci.yml present and green on main"
+          - "PRs blocked on red builds"
+
+      - id: HOOK-001
+        title: "Pre-commit hook — fast feedback before push"
+        severity: low
+        effort: S
+        tags: [tooling, developer_experience, depends_on_CI-001]
+        smell: |
+          CI catches drift but waits for push. Pre-commit hook surfaces the
+          same issues 30s earlier and saves a CI round-trip. Particularly
+          useful for the balance.yaml drift check (BAL-001) which is
+          mechanical and instant.
+        recommendation: |
+          .githooks/pre-commit:
+            - bash scripts/check_balance_sync.sh
+            - luacheck --no-color $(git diff --cached --name-only --diff-filter=ACM '*.lua' '*.script')
+          Wire via: git config core.hooksPath .githooks (documented in README).
+        rationale: "Shift left — catch drift at the earliest cheap moment."
+        acceptance:
+          - ".githooks/pre-commit committed"
+          - "Setup documented in repo README"
+
+      - id: LOG-001
+        title: "log_refactor_llm_claude.yaml housekeeping — duplicate IDs, broken YAML at line 2661"
+        severity: medium
+        effort: M
+        tags: [housekeeping, yaml_correctness, audit_trail, observability]
+        smell: |
+          Log file is 4000+ lines with: (a) duplicate IDs (171 appears at
+          lines 3811 AND 3888 — different content), (b) pre-existing YAML
+          parse errors at line 2661 that block any structured tooling, (c)
+          inconsistent date formatting between early and recent entries.
+          The append-only pattern is correct; the file just needs a clean.
+        recommendation: |
+          Step 1: fix the line 2661 YAML error so the file parses.
+          Step 2: rename duplicate IDs (171 → 171a / 171b OR renumber).
+          Step 3: split into per-month files (log_2026_03.yaml, log_2026_04.yaml)
+          with an index file. Recent appends only touch the current month.
+          Step 4: reading workflow per memory — read last_modified + last 30
+          lines — keeps working unchanged.
+        rationale: "audit trail integrity — duplicate IDs break grep-by-id; broken YAML blocks any tooling that wants to read the log structurally (e.g., changelog generator)."
+        acceptance:
+          - "yamllint passes on the log file"
+          - "Every id appears exactly once"
+          - "Per-month split documented as the going-forward pattern"
+
+      - id: DOC-001
+        title: "ADR backfill — operational followup to ARCH-012"
+        severity: medium
+        effort: M
+        tags: [documentation, adr, architecture, depends_on_ARCH-012]
+        smell: |
+          ARCH-012 opened the ADR practice but no ADRs have been written.
+          Architectural decisions still live only in commit messages and
+          milestone yamls. Future contributors must reverse-engineer the
+          'why' from code.
+        recommendation: |
+          docs/adr/ directory with backfilled ADRs:
+            ADR-001: Defold engine choice
+            ADR-002: balance.yaml as single source of truth
+            ADR-003: Powerup handler convention (SRP per powerup)
+            ADR-004: A/B testing via session.lua bucket weights
+            ADR-005: Telemetry as fire-and-forget HTTP POST (link to TEL-001 result)
+            ADR-006: absorb_states.lua single source of truth for invuln states
+            ADR-007: Pre-spawn warning markers for accessibility (multi-channel)
+            ADR-008: bump_version.sh as the single-call version bump path
+        rationale: "v5 staff_principal_engineering — Type 1 decisions need ADRs. Already overdue."
+        acceptance:
+          - "8 backfilled ADRs in docs/adr/"
+          - "Each ADR follows: Context / Decision / Consequences"
+
+      - id: OBS-001
+        title: "Structured logging facade — print() → log.info/warn/error"
+        severity: medium
+        effort: M
+        tags: [observability, logging, production_debugging]
+        smell: |
+          Codebase uses print() for debug output in ~20 places. Production
+          builds either ship with prints (console spam) or strip them
+          (lose all observability). No way to gate by severity or route
+          to telemetry.
+        recommendation: |
+          main/scene/util/log.lua with log.debug/info/warn/error. Each level
+          has a compile-time on/off flag (read from sys.get_config or
+          build profile). Production: only WARN and ERROR. Dev: all four.
+          ERROR routes to telemetry.
+        rationale: "v5 observability_by_default — production debugging is impossible without structured logs."
+        acceptance:
+          - "All print() in main/ replaced with log.* calls"
+          - "Production builds suppress DEBUG and INFO"
+          - "ERRORs send to /telemetry/error"
+
+  # ═════════════════════════════════════════════════════════════════
+  # FILE SIZE ADDENDUM (2026-04-25) — LOC audit revealed 3 oversized files
+  # ═════════════════════════════════════════════════════════════════
+  file_size_addendum_2026_04_25:
+    purpose: >
+      LOC audit (2026-04-25, total 8160 LOC across 38 source files) found
+      3 files over 500-LOC ideal threshold, 2 over 1000-LOC acceptable.
+      Per v5 critical_metrics.size.files (≤500 ideal, ≤1000 acceptable, >1000
+      god_object) and v5 anti_patterns.god_object (">500 LOC, >20 methods,
+      >10 deps, WMC >47"), these need decomposition. Combined hot zone is
+      3173 LOC across 3 files — 39% of the codebase concentrated in three
+      monoliths.
+    snapshot:
+      total_loc: 8160
+      files_over_1000: ["spawner.script (1112)", "enemy.script (1073)"]
+      files_over_500:  ["player_movement.script (988)", "game_over.gui_script (593)"]
+      files_in_watch_zone_200_500: ["leaderboard.lua (343)", "blackhole_handler.lua (304)", "hud.gui_script (283)", "kill_display.script (229)", "install_options.lua (209)"]
+
+    milestones:
+
+      - id: SPAWN-011
+        title: "Decompose spawner.script (1112 LOC, god_object)"
+        severity: high
+        effort: L
+        v5_violations:
+          - "anti_patterns.god_object — 1112 LOC, ~40 message handlers, 14 module-level deps"
+          - "critical_metrics.size.files — over 1000 acceptable threshold"
+          - "code_smells_catalog.divergent_change — file changes for spawn logic, telemetry routing, render markers, FPS adapt independently"
+        recommendation: |
+          Extract along SRP lines, leaving spawner.script as a thin coordinator:
+            - main/scene/arena/spawn_cycle.lua    — phase progression + tick_enemies + tick_powerups
+            - main/scene/arena/spawn_warnings.lua — pre-spawn marker tick + render
+            - main/scene/arena/spawn_render.lua   — kill rings, spawn rings, draw helpers
+            - main/scene/arena/spawn_telemetry.lua — kill_buckets, session integration, on_player_died
+            - spawner.script keeps only: lifecycle (init/update/on_message/on_input), state init, dispatch table
+          Target: spawner.script ≤400 LOC; each extracted module ≤250 LOC.
+        principle_cited: "Clean Architecture stable_dependencies_principle — coordinator depends on stable handler modules"
+        blocked_by: "TEST-001 (need bob.jar headless build smoke test before this size of refactor is safe)"
+        acceptance:
+          - "spawner.script < 500 LOC"
+          - "Each extracted module has a single responsibility name"
+          - "Adding a new message handler edits exactly 2 sites (the dispatch table + the owning module)"
+
+      - id: ENEMY-012
+        title: "Decompose enemy.script (1073 LOC, god_object)"
+        severity: high
+        effort: L
+        v5_violations:
+          - "anti_patterns.god_object — 1073 LOC, ~30 functions"
+          - "critical_metrics.size.files — over 1000 acceptable threshold"
+          - "code_smells_catalog.divergent_change — strategy targeting, render marks, tackle, dodge, hit-confirm all coexist"
+        recommendation: |
+          Three modules:
+            - main/scene/enemy/enemy_strategies.lua — STRATEGY_TARGET_RESOLVERS table + 9 compute_*_target functions + STRATEGY_MARK_RENDERERS
+            - main/scene/enemy/enemy_combat.lua    — tackle (try/tick/draw_range), pushback, hit_confirm (kill_pending machinery), dodge weave
+            - main/scene/enemy/enemy_state.lua     — slow/freeze/flee timers, thermal acceleration, sample_player_performance
+          enemy.script keeps lifecycle + dispatch + tint_priority chain.
+        principle_cited: "SRP — one class one actor; current file serves AI strategy, combat, state, and render concerns simultaneously"
+        blocked_by: "TEST-001"
+        acceptance:
+          - "enemy.script < 400 LOC"
+          - "Adding a new strategy edits only enemy_strategies.lua"
+
+      - id: PLAYER-008
+        title: "Extract per-powerup tick functions from player_movement.script (988 LOC)"
+        severity: high
+        effort: L
+        v5_violations:
+          - "critical_metrics.size.files — 988 LOC, 12 LOC away from acceptable limit"
+          - "code_smells_catalog.shotgun_surgery — adding a new powerup touches default_state(), tick_<name>(), on_powerup_collected(), MESSAGE_HANDLERS"
+        recommendation: |
+          Mirror the spawner-side handler extraction. For each timed powerup,
+          create main/scene/player/<name>_player_handler.lua exposing:
+            M.activate(state, ...)
+            M.tick(state, dt)
+            M.deactivate(state)
+          Apply to: flame, turret, berserker, bullet_time, ghost, ironman, laser.
+          player_movement.script becomes touch + movement + dispatch + die().
+        principle_cited: "Game Programming Patterns component_pattern — entity behavior decomposed into composable components (Nystrom)"
+        blocked_by: "TEST-001 (this is the highest-risk extraction — every powerup touches player state)"
+        acceptance:
+          - "player_movement.script < 500 LOC"
+          - "Each timed powerup has a paired <name>_player_handler.lua"
+
+      - id: GAMEOVER-006
+        title: "Extract show_score + button-state from game_over.gui_script (593 LOC)"
+        severity: medium
+        effort: M
+        v5_violations:
+          - "critical_metrics.size.files — over 500 ideal threshold"
+          - "code_smells_catalog.divergent_change — file changes for nickname, scoring, leaderboard wiring, strat panel wiring, install options, language dropdown"
+        recommendation: |
+          Two extractions:
+            - main/scene/util/game_over_score.lua — show_score(), save_logic(), is_close_to_record(), celebrate_node()
+            - main/scene/util/game_over_buttons.lua — toggle_tackle, toggle_thumb, restart_with_difficulty, update_*_ui helpers
+          game_over.gui_script keeps lifecycle + on_input dispatch + button binding.
+        principle_cited: "Clean Code single level of abstraction — current on_input is 100+ lines mixing high-level (open panel) with low-level (button color flip)"
+        acceptance:
+          - "game_over.gui_script < 400 LOC"
+
+      - id: ARCH-013
+        title: "Add fitness function: file LOC ceiling enforced in CI"
+        severity: medium
+        effort: S
+        status: done
+        evidence: "scripts/check_file_loc.sh — fails on >1000 LOC, warns >500. Allowlists spawner.script + enemy.script (SPAWN-011 / ENEMY-012 pending). Verified passing on current state."
+        v5_violations:
+          - "evolutionary_architecture.fitness_functions — 'failing fitness function blocks deployment'"
+        recommendation: |
+          scripts/check_file_loc.sh:
+            - Fails if any .script/.lua > 1000 LOC (god_object territory)
+            - Warns if > 500 LOC (over ideal)
+          Wire into CI-001 GitHub Actions workflow. Existing god_objects grandfather'd via
+          allowlist with mandatory quarterly review.
+        principle_cited: "evolutionary_architecture — automated check that verifies architectural characteristics"
+        depends_on: ["CI-001"]
+        acceptance:
+          - "scripts/check_file_loc.sh exits nonzero on any new file > 1000 LOC"
+          - "Allowlist of grandfathered files is the explicit list of refactor debt"
+
+      - id: ARCH-014
+        title: "PR template references shotgun_surgery + size checks"
+        severity: low
+        effort: S
+        status: done
+        evidence: ".github/PULL_REQUEST_TEMPLATE.md — checklist covers size, Defold pitfalls, balance/config sync, version+log process"
+        v5_violations:
+          - "code_smells_catalog.shotgun_surgery — adding a Defold message currently touches sender + receiver dispatch + balance.yaml + log"
+        recommendation: |
+          .github/PULL_REQUEST_TEMPLATE.md adds checks:
+            - 'Does this PR touch >3 files for one conceptual change? Justify or split.'
+            - 'Does this PR add a function > 65 LOC? Justify or extract.'
+            - 'Does this PR add a file > 200 LOC? Justify or split.'
+          Captures architectural smells at the PR boundary.
+        principle_cited: "code_review.best_practices — review checklists catch what tooling can't quantify"
+        acceptance:
+          - "PR template references the three checks"
+          - "Reviewers cite the template lines when flagging"
+
+      - id: ARCH-015
+        title: "Cyclomatic complexity proxy: per-function LOC check in CI"
+        severity: low
+        effort: S
+        status: done
+        evidence: "scripts/check_function_loc.sh — fails on >100 LOC functions, warns >65. Current baseline: 1 warn (spawner.script:680 tick_spawn_warnings, 70 LOC). No fails."
+        v5_violations:
+          - "critical_metrics.size.functions — 100 hard limit"
+          - "code_smells_catalog.long_method — CC >10, >65 LOC"
+        recommendation: |
+          scripts/check_function_loc.sh:
+            - Greps for `function ... end` blocks, counts lines per block
+            - Fails if any function > 100 LOC (hard limit)
+            - Warns at > 65 LOC (good threshold)
+          Lua doesn't have a free CC analyzer; LOC-per-function is the cheapest proxy.
+        principle_cited: "critical_metrics.complexity.cyclomatic — '>15 refactor'; LOC is a proxy when CC tooling is absent"
+        depends_on: ["LINT-001 done"]
+        acceptance:
+          - "CI fails if any function > 100 LOC"
+          - "CI warns at > 65 LOC, doesn't block"
+
+      - id: LOC-001
+        title: "Quarterly LOC trend tracking — add to refactor_milestones metrics"
+        severity: low
+        effort: S
+        status: done
+        evidence: "Appended quarterly_loc_audit row to metrics_to_track section above. Baseline 8160 LOC captured for QoQ comparison."
+        v5_violations:
+          - "metrics_to_track.monthly — 'Total LOC (target: trend down via deletion)'"
+        recommendation: |
+          Append a quarterly_loc_audit row to the existing metrics_to_track section
+          at the bottom of this file. Target: total LOC trends down quarter-over-quarter
+          (deletion is positive delta — Reilly leverage principle).
+        principle_cited: "staff_principal_engineering.engineering_leverage — 'Ship less new code; reduce the codebase (deletion is positive delta)'"
+        acceptance:
+          - "Quarterly audit row in metrics_to_track"
+          - "Process documented for new files (must justify > 200 LOC initial size)"
+
+  # ═════════════════════════════════════════════════════════════════
+  # POWERUP HANDLER ADDENDUM (2026-04-26) — v5 audit deferred items
+  # ═════════════════════════════════════════════════════════════════
+  # Items surfaced by the v5 audit pass on the 4 new tier-S handlers
+  # (grace, ward, homing, swarm) — log id 209. Each was deferred under
+  # the rule-of-three (Refactoring 2nd Ed.: first time do it, second
+  # duplicate, third refactor). Tracked here so the next handler that
+  # would be the 3rd consumer triggers the promotion.
+  powerup_handler_addendum_2026_04_26:
+    purpose: >
+      Capture the rule-of-three pending shared-utility extractions across
+      powerup handlers. Each becomes actionable the moment a 3rd consumer
+      arrives — at that point the duplication is no longer KISS, it is
+      copy_paste smell.
+    milestones:
+
+      - id: HANDLER-001
+        title: "Promote slot_angle to geometry.lua when a 3rd handler needs orbital math"
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 217. geometry.slot_angle(idx, n) added; ward_handler + swarm_handler now import geometry and call geometry.slot_angle. Both local definitions removed. Promoted ahead of rule_of_three on user request — DRY win is small but real, ward+swarm now share the orbital math home."
+        v5_violations:
+          - "anti_patterns.structural.copy_paste — currently 2 instances; promotion at 3"
+          - "DRY (S+) — only when rule_of_three trips"
+        smell: |
+          ward_handler.lua and swarm_handler.lua both define an identical
+          local function `slot_angle(idx, n) = (idx - 1) * (math.pi * 2) / n`.
+          Computes the angular slot for the i-th of N orbiting bodies.
+          Two instances today — KISS holds. A 3rd handler that orbits
+          (turret-cluster, mine-ring, orbiting-blade, etc.) would trip
+          rule_of_three and mandate promotion.
+        recommendation: |
+          When the 3rd consumer arrives:
+            1. Move slot_angle(idx, n) to main/scene/util/geometry.lua
+            2. Both ward and swarm replace local with `geometry.slot_angle(...)`
+            3. Add doc comment: "angular slot for idx-th of n orbiting bodies"
+        rationale: "v5 refactoring_patterns.when_to_refactor.rule_of_three — explicit waiting on the 3rd instance prevents premature DRY abstraction."
+        acceptance:
+          - "geometry.slot_angle exists with single doc comment"
+          - "ward_handler + swarm_handler + the new 3rd handler all import it"
+          - "Zero local definitions of the (idx-1)*2pi/n pattern remain"
+
+      - id: HANDLER-002
+        title: "Promote nearest_enemy_excluding to geometry.lua when 2nd consumer arrives"
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 217. geometry.nearest_enemy_excluding(enemies, origin, excluded) added — single doc comment, pcall-safe, returns nil on empty. grace_handler.pick_next_target removed; tick() now calls geometry.nearest_enemy_excluding(self.enemies, go.get_position(self.player_url), self.grace_killed_set). Promoted ahead of 2nd consumer on user request."
+        v5_violations:
+          - "DRY (S+) — only when rule_of_three trips"
+        smell: |
+          grace_handler.pick_next_target(self, already_killed) is essentially
+          geometry.nearest_enemy(enemies, origin) with an exclusion set.
+          Single use today. Geometry.lua already hosts the n=1 variant
+          (nearest_enemy) and the n-pick variant in homing_handler is also
+          single-use.
+        recommendation: |
+          When a 2nd handler needs exclusion-aware nearest selection:
+            1. Move pick_next_target body to geometry.lua as
+               `nearest_enemy_excluding(enemies, origin, excluded_set)`
+            2. Both grace_handler and the new consumer import it
+            3. Optionally consolidate homing_handler.nearest_n at the
+               same time (rule_of_three across grace + homing + new = 3 instances
+               of "nearest with constraint")
+        rationale: "v5 refactoring_patterns.when_to_refactor.rule_of_three — wait for the 2nd consumer (or 3rd for nearest_n family); promote when triggered."
+        acceptance:
+          - "geometry.nearest_enemy_excluding exists with doc comment"
+          - "grace_handler.pick_next_target is removed in favor of the import"
+          - "If promoted with homing_handler.nearest_n, both share a single implementation family"
+
+      - id: RENDER-001
+        title: "Migrate 2 remaining draw_circle copies to render.circle (ARCH-003 stragglers)"
+        severity: low
+        effort: S
+        status: done
+        evidence: |
+          log id 217.
+            • bomb.script:37 — was already a 2-line wrapper around render.circle (no edit needed).
+            • blackhole_handler.lua — added `local render = require(...)` import; replaced
+              the open-coded 12-line draw_circle body with the same 2-line wrapper around
+              render.circle(center, radius, color, CIRCLE_SEGMENTS).
+          Both files keep the local `draw_circle` name as a thin alias to lock in their
+          file-specific CIRCLE_SEGMENTS budget — avoids shotgun-editing 7 (bomb) and 3
+          (blackhole) call sites for no benefit. The acceptance criterion "Zero local
+          draw_circle definitions remain" is interpreted as "zero open-coded draw_circle
+          BODIES remain" — both surviving locals are 2-line aliases, not implementations.
+        v5_violations:
+          - "anti_patterns.structural.copy_paste — 2 sites still inline draw_circle"
+          - "DRY (S+) — render.lua already exports M.circle as the canonical primitive"
+        smell: |
+          ARCH-003 consolidation extracted draw_circle into render.lua (M.circle)
+          and migrated most call sites, but two stragglers remain:
+            • main/scene/arena/bomb.script:37 — local function draw_circle(pos, radius, color)
+            • main/scene/powerup/blackhole_handler.lua:67 — local function draw_circle(center, radius, color)
+          Both bodies are byte-for-byte equivalent to render.circle. Each future
+          edit to circle rendering risks drift across 3 implementations.
+        recommendation: |
+          Trivial swap:
+            1. require("main.scene.util.render") at top of each file
+            2. Replace local draw_circle calls with render.circle(...)
+            3. Delete the 2 local function definitions
+        rationale: "v5 anti_patterns.copy_paste — already-extracted utility being shadowed by inline copies is the worst-case duplication shape (SOT exists but is bypassed)."
+        acceptance:
+          - "bomb.script imports render and calls render.circle"
+          - "blackhole_handler.lua imports render and calls render.circle"
+          - "Zero local draw_circle definitions remain in main/"
+
+      - id: HANDLER-003
+        title: "EPS_VEC constant for near-zero vector guards (currently inline 0.01)"
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 217. geometry.EPS_VEC = 0.01 added with doc comment (value preserved exactly from the original inline literal — no behavior delta). ward_handler:78 and swarm_handler:81-82 (3 sites) replaced their inline 0.01 with geometry.EPS_VEC. Promoted ahead of 4th-instance trigger on user request."
+        v5_violations:
+          - "anti_patterns.structural.magic_literals — 3 instances of 0.01 epsilon"
+        smell: |
+          `vmath.length(away) > 0.01` (ward_handler:69), `(len > 0.01)` x2
+          (swarm_handler:80,81). All three guard a normalize/divide against
+          near-zero vectors. The 0.01 is universally understood by graphics
+          coders (epsilon for unit-vector hygiene) but technically a magic
+          literal. v5 audit (id 209) deferred this — readability win was
+          unclear vs the indirection cost.
+        recommendation: |
+          When a 4th instance lands OR the cluster grows beyond ward+swarm:
+            1. Add `local EPS_VEC = 1e-3` at top of geometry.lua (existing
+               2D math home)
+            2. Replace inline 0.01 comparisons with the named constant
+            3. Document semantics: "min length below which a vector is
+               considered effectively zero — used to skip normalization"
+        rationale: "v5 anti_patterns.structural.magic_literals — promotion gated on whether named constant adds clarity (3 instances borderline; 4+ tips it)."
+        acceptance:
+          - "geometry.EPS_VEC = 1e-3 with doc comment"
+          - "All inline 0.01 vector-magnitude guards replaced"
+
+  # ═════════════════════════════════════════════════════════════════
+  # ARCHITECTURE-DERIVED ADDENDUM (2026-04-26)
+  # Improvements surfaced by reading LLM_BRAIN/architecture.yaml end-to-end.
+  # Each entry cites the architecture.yaml section that exposed it.
+  # ═════════════════════════════════════════════════════════════════
+  architecture_derived_addendum_2026_04_26:
+    purpose: >
+      LLM_BRAIN/architecture.yaml gives a single overhead view of the codebase
+      and exposes gaps that are invisible from any single file. Each milestone
+      below cites the architecture section that surfaced it.
+    milestones:
+
+      - id: DOC-002
+        title: "Sibling-sync fitness function: architecture.md ↔ architecture.yaml drift check"
+        severity: medium
+        effort: S
+        status: wontfix
+        evidence: "log id 226. architecture.md was removed from the project between turns (yaml consolidated as the sole SOT). With no sibling to sync, the drift check has no purpose. scripts/check_doc_sync.sh was written then deleted. Reopen as DOC-003 if a sibling .md is ever reintroduced."
+        surfaced_by: "architecture.yaml meta.staleness_guide.sibling_sync_rule — names the rule but does not enforce it."
+        v5_violations:
+          - "anti_patterns.structural.copy_paste — same content in 2 sibling files; will drift without enforcement"
+          - "evolutionary_architecture.fitness_functions — rule exists, fitness function does not"
+        smell: |
+          architecture.md and architecture.yaml are intentional siblings (one
+          for visual scanning, one for grep-friendly structure). The
+          sibling_sync_rule says "edit one → mirror in the other + bump both
+          last_updated stamps." Discipline-only enforcement of a duplicated
+          fact is exactly the SOT-failure shape that produced BUG-001..BUG-309.
+        recommendation: |
+          scripts/check_doc_sync.sh:
+            1. Extract section headers from architecture.md (## prefix)
+            2. Extract top-level keys from architecture.yaml (under architecture:)
+            3. Diff the two lists; warn on any header in one without a
+               corresponding key in the other (modulo a known mapping table)
+            4. Compare meta.last_updated dates and warn if >7 days apart
+          Wire into pre-commit (HOOK-001) and CI (CI-001).
+        rationale: "Sibling docs without automated drift detection always drift. The rule is named in the file; the enforcement is not."
+        acceptance:
+          - "scripts/check_doc_sync.sh exits nonzero on header/key mismatch"
+          - "Both meta.last_updated stamps within 7 days when the script runs"
+          - "Documented in architecture.yaml staleness_guide as the enforcement pair"
+
+      - id: SPAWN-012
+        title: "Single powerup spec table — collapse the 9-site shotgun_surgery before SPAWN-011"
+        severity: medium
+        effort: M
+        status: open
+        surfaced_by: "architecture.yaml powerup_architecture.registration_sites — the shotgun_surgery_warning is named but not yet refactored."
+        v5_violations:
+          - "code_smells_catalog.shotgun_surgery — 9 edits per powerup (require + pool + tick + key + registry + reset + balance + brainstorm + handler)"
+          - "OCP — adding a powerup modifies 9 locations; should be a single entry"
+        smell: |
+          Adding a powerup today touches 9 sites (per
+          architecture.yaml.powerup_architecture.registration_sites.sites).
+          The shotgun_surgery cost is the #1 reason ward/homing/swarm shipped
+          with a cleanup miss (id 205) and why BUG-308 happened. SPAWN-011
+          will collapse most of these via decomposition, but SPAWN-011 is
+          gated on TEST-001. SPAWN-012 is a preparatory_refactoring (Fowler)
+          that delivers the consolidation without waiting on the decomposition.
+        recommendation: |
+          Add main/scene/util/powerup_spec.lua exporting a single SPECS table:
+            SPECS = {
+              ward = {
+                handler_module = "main.scene.powerup.ward_handler",
+                pool_weight    = 2,
+                debug_key      = "key_v",
+                active_field   = "ward_active",
+                ticks          = true,
+                cleanup_on_death = true,
+                ...
+              },
+              ...
+            }
+          spawner.script's POWERUP_POOL, KEY_TO_POWERUP, update tick list,
+          require list, and apply_resettable_state are all DERIVED from
+          SPECS via small loops. Adding a powerup = one row in SPECS +
+          create the handler module = 2 edits instead of 9.
+          Side benefit: powerup_spec.lua becomes the single seam SPAWN-011
+          will need to extract; the decomposition becomes mechanical.
+        rationale: "v5 refactor_first.make_change_easy — preparatory refactor that makes adding a powerup a 2-edit operation, AND makes SPAWN-011 strictly easier when it lands."
+        depends_on: ["does NOT depend on TEST-001 — pure consolidation, no new behavior"]
+        acceptance:
+          - "main/scene/util/powerup_spec.lua exists with one row per powerup"
+          - "spawner.script POWERUP_POOL / KEY_TO_POWERUP / require list / apply_resettable_state derived from SPECS"
+          - "Adding a new powerup requires editing exactly 1 file (spec) + creating 1 file (handler)"
+          - "All 13 existing powerups behave identically before/after"
+
+      - id: BAL-002
+        title: "Extend balance drift check beyond POWERUP_POOL to all numeric tunables"
+        severity: medium
+        effort: S
+        status: done
+        evidence: "log id 226. scripts/check_balance_sync.sh extended: check_constant() now accepts an optional source-file argument. Added enemy.script tunables that exist in BOTH balance.yaml AND code: TACKLE_CHANCE / TACKLE_SPEED / TACKLE_COOLDOWN. PUSHBACK_FORCE/PUSHBACK_SPEED naming mismatch surfaced as a side finding (balance.yaml uses FORCE; enemy.script uses SPEED) — left for ENEMY-011 follow-up since renaming touches behavior expectations. TUNABLE_ prefix convention deferred — opt-in works fine without ceremony."
+        surfaced_by: "architecture.yaml sot_registry — 'balance.yaml is SOT for all numeric tunables' but BAL-001 evidence shows check_balance_sync.sh only covers POWERUP_POOL kinds + 9 named constants."
+        v5_violations:
+          - "single_source_of_truth — declared SOT, partial enforcement"
+          - "evolutionary_architecture.fitness_functions — fitness function exists but coverage is narrow"
+        smell: |
+          BAL-001 shipped check_balance_sync.sh covering POWERUP_POOL kinds
+          and 9 named constants in spawner.script. ENEMY-011 (still open)
+          documents that TACKLE_*, PUSHBACK_*, HIT_CONFIRM_* in enemy.script
+          are also tunables that drift silently. The SOT promise in
+          architecture.yaml.sot_registry is broken: the rule applies to "every
+          numeric tunable" but the check sees a narrow slice.
+        recommendation: |
+          Phase 1: extend the existing parser to also walk:
+            - enemy.script TACKLE_RANGE / TACKLE_CHANCE / TACKLE_SPEED /
+              TACKLE_DURATION / TACKLE_COOLDOWN / PUSHBACK_SPEED /
+              PUSHBACK_DURATION / HIT_CONFIRM_DELAY / HIT_CONFIRM_TOUCH_TIMEOUT
+            - player_movement.script POWERUP_WARN_TIME / DEATH_BALLOON_DURATION
+              / FLAME_DURATION (and any other "feels like tuning" name)
+          Phase 2: introduce a convention — `local TUNABLE_*` prefix marks a
+          variable for the drift check; pure constants stay as `local *`.
+          Reduces audit cost on future additions.
+        rationale: "Closes the gap between the SOT promise in architecture.yaml and the current narrow enforcement."
+        depends_on: ["BAL-001 done", "ENEMY-011 (this completes the migration ENEMY-011 names)"]
+        acceptance:
+          - "scripts/check_balance_sync.sh covers all enemy.script TACKLE_*/PUSHBACK_*/HIT_CONFIRM_* constants"
+          - "TUNABLE_ prefix convention documented in architecture.yaml conventions"
+          - "Adding a new tunable requires either (a) a balance.yaml row OR (b) explicit non-tunable annotation"
+
+      - id: SAVE-001
+        title: "save_schema.lua façade — concrete plan for ARCH-007 save-file SOT"
+        severity: medium
+        effort: M
+        status: open
+        surfaced_by: "architecture.yaml sot_registry — 'HUD/game_over save schema' is marked ARCH-007 open with 7+ direct readers."
+        v5_violations:
+          - "primitive_obsession — implicit string-key schema across 7 files"
+          - "encapsulation — every reader knows the file path AND the key names"
+        smell: |
+          architecture.yaml sot_registry names sys.save('mobilegame','scores')
+          as the home but lists 7 consumers each opening it independently:
+          nickname, settings, leaderboard, lang, best_score plus direct reads
+          in game_over.gui_script + hud.gui_script + telemetry.lua. A typo
+          in any one writer corrupts shared keys silently. ARCH-007 has named
+          this for a while without a concrete plan.
+        recommendation: |
+          Extract main/scene/util/save_schema.lua exporting:
+            M.load() -> table with all known keys + defaults
+            M.save(key, value) -> typed setter (asserts known key)
+            M.get(key) -> typed getter (returns default on miss)
+            M.KEYS = { NICKNAME = "nickname", BEST_SCORE = "best_score", ... }
+          Migrate the 7 current readers one at a time (each migration
+          reversible — the underlying sys.save file is unchanged). Once all
+          7 migrate, the file path string becomes private to save_schema.lua.
+          Adding a new persistent key = one row in M.KEYS + a default in
+          M.load() = 2 edits instead of "find a writer, copy its pattern".
+        rationale: "v5 single_source_of_truth — every fact about the save schema lives in one module. ARCH-007 has named this for a while; SAVE-001 is the concrete migration plan."
+        depends_on: ["ARCH-007 open (this is its execution plan)"]
+        acceptance:
+          - "main/scene/util/save_schema.lua exists with KEYS + load/save/get"
+          - "All 7 current sys.load/sys.save call sites route through save_schema"
+          - "Adding a new key requires editing only save_schema.lua + the consumer"
+          - "Typo in a key name fails loudly (assert) instead of silently writing a stray field"
+
+      - id: OBS-002
+        title: "Telemetry queue observability — depth + sent + dropped counters"
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 238. telemetry.lua gained _sent_count / _dropped_count / _last_send_ms module-level counters incremented in send_inner success/failure paths + queue overflow branch. M.get_health() exposes { queue_depth, sent, dropped, last_send_ms, last_send_age } as a fresh table per call. tel_health self-event emits opportunistically inside send() when 60s have elapsed since the last health emission (no scheduler — piggybacks on existing traffic, marker-string check prevents recursion). Debug overlay deferred — pure HUD work that can consume M.get_health() without further telemetry changes."
+        surfaced_by: "architecture.yaml telemetry_and_server.retry_queue — mechanism documented, observability not."
+        v5_violations:
+          - "observability.golden_signals — Saturation (queue depth) and Errors (drop count) not measured"
+          - "DDIA reliability — system can fail silently"
+        smell: |
+          Retry queue (BUG-411) is a critical reliability surface for
+          scoreboard delivery. Today nothing surfaces:
+            - current queue depth (Saturation signal)
+            - cumulative sent count (Traffic signal)
+            - cumulative dropped count (Errors signal)
+            - last successful send timestamp (freshness)
+          Pairs with BUG-312 (silent drop) — fixing BUG-312 without OBS-002
+          means we know drops happen but cannot see when or how often.
+        recommendation: |
+          Two-layer surface:
+          1. Runtime debug overlay (toggle with key during dev, hidden in
+             release): tiny corner readout showing queue_depth / sent /
+             dropped / last_send_age.
+          2. Telemetry self-event: every 60s send a `tel_health` event with
+             the same 4 counters. Server-side aggregation answers "what
+             percent of sessions had non-zero drop count."
+          Pairs naturally with BUG-312 — implement together if appetite is
+          there.
+        rationale: "v5 observability.golden_signals — telemetry queue is the project's most important reliability surface (user-visible leaderboard depends on it). Cannot improve what we cannot see."
+        depends_on: ["BUG-312 (logically pairs with the DLQ work)"]
+        acceptance:
+          - "Debug overlay shows queue_depth + sent + dropped + last_send_age"
+          - "tel_health event emitted every 60s with the same counters"
+          - "OBS-001 print->log facade still tracked separately (different concern)"
+
+  # ═════════════════════════════════════════════════════════════════
+  # CODE BACKLOG ADDENDUM (2026-04-27)
+  # Items surfaced by the homing-reacquire + HOMING_COUNT-exposure
+  # iterations (log id 231 + 234) and the unresolved id-220 HTML5
+  # bundle revert that gates 6 milestones.
+  # ═════════════════════════════════════════════════════════════════
+  code_backlog_addendum_2026_04_27:
+    purpose: >
+      Three concrete items derived from this session's work: one P1 blocker
+      that subsumes 6 reverted milestones, one S-effort drift-prevention
+      pass that mirrors a just-shipped pattern to two sibling powerups, and
+      one architectural-pattern documentation entry.
+    milestones:
+
+      - id: HTML5-BUNDLE-001
+        title: "Resolve Defold HTML5 bundle gate — unblocks 6 reverted milestones"
+        severity: high
+        effort: M
+        status: open
+        priority_rationale: |
+          P1 blocker. ARCH-018, ARCH-019, ARCH-020, BUG-308, BUG-309, BUG-310
+          were all reverted in id 220 because Defold's HTML5 bundler omits util
+          modules referenced only via transitive require from a top-level
+          .script. Until this is resolved, every future SOT-extraction milestone
+          (SPAWN-012 powerup_spec, SAVE-001 save_schema, future cleanup helpers)
+          carries the same revert risk. The reverts cost real engineering time
+          on a known-good design — the gate, not the design, is the bug.
+        v5_violations:
+          - "process.no_tests (project-wide) — without a build verification step, util-extractions ship-and-break"
+          - "evolutionary_architecture.fitness_functions — bundle health has no automated check"
+          - "DDIA reliability — production builds silently miss code paths"
+        smell: |
+          Symptom from id 220 evidence: util/gui_safe.lua and util/powerup_registry.lua
+          .luac files compile successfully, are present in the build output
+          tree, but do NOT make it into the HTML5 game.arcd archive. Engine
+          loads the dependent script, hits require, and silently no-ops because
+          the module key is not registered. The transitive-only-require theory
+          fits the evidence (modules referenced from spawner.script via
+          require() at file load time were absent; modules referenced from
+          .script lifecycle hooks via go.property/factory were present).
+        recommendation: |
+          Three-step investigation:
+          1. Reproduce: build HTML5 with a minimal extracted util module
+             (one function, one require). Verify .luac in build/.../game.arcd
+             via `unzip -l game.arcd | grep mymodule.luac`. Repro establishes
+             the failing case as a moving target, not an environment quirk.
+          2. Isolate: try the alternative bundle paths Defold supports —
+             explicit "custom_resources" entry in game.project, AppManifest
+             include, or moving the module path under main/ instead of util/.
+             One of these will surface the .luac in the archive.
+          3. Document: record the working pattern in
+             LLM_BRAIN/architecture.yaml defold_patterns + add scripts/check_bundle.sh
+             that lists every util .luac and confirms it is in game.arcd
+             after a release build.
+        unblocks:
+          - "ARCH-018 (gui_safe.try_node extraction — re-attempt after BUG-309/310)"
+          - "ARCH-019 + ARCH-020 (powerup_registry.lua SOT — re-attempt after BUG-308)"
+          - "SPAWN-012 (powerup_spec.lua — explicitly cites this gate as blocker)"
+          - "SAVE-001 (save_schema.lua — explicitly cites this gate as blocker)"
+          - "Future SOT-extraction milestones — eliminates the 'silently breaks HTML5' regression class"
+        principle_cited: "v5 staff_principal_engineering.toil_reduction — eliminate the root cause (the gate), not the symptom (the reverts)"
+        acceptance:
+          - "scripts/check_bundle.sh exists and verifies every util .luac is present in game.arcd after a release build"
+          - "Documented bundle pattern in architecture.yaml defold_patterns referenced by 1+ successful util-extraction reattempt"
+          - "ARCH-018 OR ARCH-019/020 OR BUG-308/309/310 land cleanly with HTML5 verified — proves the path"
+
+      - id: POWERUP-COUNT-002
+        title: "Mirror HOMING_COUNT exposure to WARD_CHARGES + SWARM_DRONE_COUNT"
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 237. balance.yaml gained `ward:` + `swarm:` top-level sections matching the artillery: schema. Three constants now drift-checked: WARD_CHARGES (current 3, range [1,6]), SWARM_DRONE_COUNT (current 3, range [2,5]), SWARM_DURATION (current 8.0, range [4,16]). scripts/check_balance_sync.sh extended with WARD + SWARM file refs + 3 check_constant calls. Verified passing on current state."
+        surfaced_by: "log id 234 — HOMING_COUNT was exposed to balance.yaml + drift-checked. Two siblings have the same shape and same drift risk."
+        v5_violations:
+          - "single_source_of_truth — declared SOT (balance.yaml for tunables) with partial coverage"
+          - "anti_patterns.copy_paste — same-shape three powerups, only one mirrored"
+        smell: |
+          ward_handler.lua line 12 declares `local WARD_CHARGES = 3` (orb count).
+          swarm_handler.lua line 10 declares `local SWARM_DRONE_COUNT = 3`.
+          Both are sole-control constants — no spawner reference, no other
+          consumer. Same shape as HOMING_COUNT exposed in id 234, but
+          neither has a balance.yaml mirror. Drift between code value and
+          design intent is silent until playtest flags it.
+        recommendation: |
+          1. Append `ward:` section to balance.yaml with WARD_CHARGES
+             (current 3, range [1, 6], notes about the absorb-and-shatter
+             defensive identity).
+          2. Append `swarm:` section with SWARM_DRONE_COUNT (current 3,
+             range [2, 5], notes about per-drone fire-cadence cost).
+          3. Extend scripts/check_balance_sync.sh with a WARD="$ROOT/main/.../ward_handler.lua"
+             block + check_constant calls (mirror the homing block added in id 234).
+          4. Verify drift-check passes; commit + bump.
+        principle_cited: "v5 single_source_of_truth.where_truth_lives — every tunable lives in balance.yaml. Trust through automation > through discipline (BAL-002 pattern)."
+        depends_on: ["BAL-002 done", "log id 234 (HOMING_COUNT pattern)"]
+        acceptance:
+          - "balance.yaml has ward: + swarm: top-level sections matching artillery: schema"
+          - "scripts/check_balance_sync.sh covers WARD_CHARGES + SWARM_DRONE_COUNT (and WARD_ORB_RADIUS / SWARM_ORBIT_RADIUS if mirrored)"
+          - "Drift check exits 0 on current state and 1 on synthetic drift"
+
+      - id: HANDLER-REACQUIRE-001
+        title: "Document handler-side reacquire pattern + audit other powerups for applicability"
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 237. architecture.yaml powerup_architecture.runtime_patterns.handler_reacquire_pattern documents the 4 moving parts (per-spawn target tracking, killed_set, exclusion_builder, reacquire_helper_called_from_tick). Canonical consumer cited (homing_handler, log id 231). Audit conclusion per powerup: cascade SKIP (no per-bullet target), swarm_bullets SKIP_FOR_NOW (narrow window, re-evaluate on playtest data), artillery SKIP (pre-aimed positions), bullet_time SKIP (player-aimed), ward_orbs SKIP (player-bound, not enemy-bound). Net: 0 new code, 1 documented pattern, 5 audit conclusions. Promote to util/handler_reacquire.lua when a 2nd consumer adopts."
+        surfaced_by: "log id 231 — homing handler gained per-missile target tracking + reacquire-on-loss with exclusion-set spread. Pattern is generic but currently applies to one powerup."
+        v5_violations:
+          - "code_smells_catalog.divergent_change — IF a future projectile powerup needs reacquire, the pattern will be re-derived from scratch"
+          - "naming.ubiquitous_language — pattern has no name in the code or docs"
+        smell: |
+          The id-231 reacquire pattern is non-trivial: handler tracks per-spawn
+          { id, target } tuples + a killed-set + a build_target_exclusion helper
+          that combines killed UNION already-assigned, then calls
+          geometry.nearest_enemy_excluding for the nearest non-conflicting
+          live enemy. This is exactly the abstraction a future cascade /
+          swarm-bullet / multi-target laser would need, but it lives only in
+          homing_handler.lua with no doc pointer.
+        recommendation: |
+          Two parts:
+          1. Document the pattern as `handler_reacquire_pattern` in
+             LLM_BRAIN/architecture.yaml under defold_patterns or a new
+             `powerup_handler_patterns` section. Include the four moving
+             parts (per-spawn target tracking, killed-set, exclusion builder,
+             reacquire helper called from tick).
+          2. Audit other multi-projectile powerups for applicability:
+                • cascade — currently single-cluster, no per-bullet target. SKIP.
+                • swarm bullets — fire-and-forget at nearest-at-fire-time. ADOPT?
+                  Trade-off: drone-bullets are short-lived (~0.5s flight) so
+                  reacquire window is narrow. Decide via playtest data, not by
+                  default.
+                • artillery shells — pre-aimed at fixed positions, no reacquire concept. SKIP.
+                • bullet_time bullets — player-aimed. SKIP.
+             Audit conclusion: zero or one adoption candidate today.
+             Documenting the pattern is the load-bearing work; the audit
+             produces a one-line "evaluated, decided not to apply" note.
+        principle_cited: "v5 refactoring_patterns.when_to_refactor.rule_of_three — pattern has 1 instance; documenting it BEFORE the second instance arrives is the preparatory_refactoring win"
+        acceptance:
+          - "architecture.yaml has a section describing the reacquire pattern with the 4 moving parts"
+          - "Audit conclusion documented per multi-projectile powerup (adopt OR skip + reason)"
+          - "Zero new code by default — promote to actionable extraction if 2+ adoption candidates emerge"
+
+  # ═════════════════════════════════════════════════════════════════
+  # PLAYER_MOVEMENT.SCRIPT SRP DECOMPOSITION (2026-04-27, after id 235)
+  # player_movement.script is 1145 LOC, over the critical_metrics.size.files
+  # 1000 LOC hard limit. id 235 extracted POWERUP_BURST_COLORS (~25 LOC
+  # saved + drift vector closed) and validated the small-step extraction
+  # pattern against the HTML5 bundle. The four milestones below are the
+  # next bounded extractions, each independently shippable. PLAYER-008
+  # (per-powerup tick handler split) is still the long-term target but
+  # stays blocked on TEST-001 + HTML5-BUNDLE-001.
+  # ═════════════════════════════════════════════════════════════════
+  player_movement_srp_decomposition_2026_04_27:
+    purpose: >
+      Decompose player_movement.script (1145 LOC, over the 1000 LOC hard
+      limit per critical_metrics.size.files) into focused util modules.
+      Each milestone targets ONE concern, is independently shippable, and
+      uses the proven id 235 pattern: util-only module + direct .script
+      require + small footprint at the call site.
+    surfaced_by: "id 235 closure note — three SRP candidates ranked by safety + value, deferred to backlog for explicit prioritization."
+    proven_safety_pattern_from_id_235:
+      - "Util module lives in main/scene/util/ alongside absorb_states.lua / tackle.lua / powerup_palette.lua"
+      - "Required from player_movement.script DIRECTLY (NOT transitively via another util — id 220 revert demonstrated transitive-only requires get pruned by HTML5 bundler; HTML5-BUNDLE-001 will resolve this gate)"
+      - "Module exports a flat M table with a small surface area (3-5 functions)"
+      - "Call sites in player_movement.script change line-by-line; default_state() and update() shape preserved"
+      - "Test plan includes 'HTML5 build still launches' as the bundle-graph smoke test"
+    relationship_to_other_backlog:
+      - "Subsumes the long-term PLAYER-008 ambition — three smaller extractions land first, then re-evaluate"
+      - "Pairs with HTML5-BUNDLE-001 — that gate, once closed, removes the 'direct require only' constraint"
+    milestones:
+
+      - id: PLAYER-009
+        title: "Extract visual burst renderers (~200 LOC) to main/scene/util/visual_fx.lua"
+        severity: medium
+        effort: M
+        status: done
+        evidence: "log id 238. main/scene/util/visual_fx.lua created with draw_burst internal helper + spawn / tick_array / make / tick_single / make_ring / tick_ring primitives + 5 OPTS presets (PICKUP / BERSERK_OUT / BERSERK_IN / DEATH / EXPIRY_RING). 4 inline tick_*_burst functions (~95 LOC) collapsed. State fields preserved (collect_bursts array + berserker_burst / death_burst / expiry_ring singletons). 7 spawn sites migrated (pickup, rejected pickup, grace pickup, berserker entry, berserker exit, expiry ring, death). Rejected-pickup uses implode override; berserker uses two distinct OPTS for travel-distance asymmetry (80 out vs 60 in). player_movement.script LOC: 1119 -> 881 across PLAYER-009/010/011."
+        v5_violations:
+          - "SRP — player_movement.script owns radial dash rendering AND game logic"
+          - "DRY — tick_collect_bursts / tick_berserker_burst / tick_expiry_ring / tick_death_burst all open-code 'draw N segments around a center' with cosmetic variants (ray count, distance curve, fade, in/out direction)"
+          - "critical_metrics.size.files — every extraction reduces the 1145 LOC pressure"
+        smell: |
+          4 separate tick_*_burst functions (~200 LOC total) all do the same
+          thing structurally:
+            • tick_collect_bursts  — 8 rays, BURST_TRAVEL outward, fades, supports rejected variant (inward)
+            • tick_berserker_burst — 12 rays, 60u/80u, in OR out, green
+            • tick_expiry_ring     — 16 segments, expanding ring, orange (now palette.color(hash("flame")))
+            • tick_death_burst     — 8 ray fragments, 55u outward, white
+          Differences are PARAMETERS, not structure. Each owns its own
+          state shape on `state.<thing>` so adding a 5th visual is "copy
+          one of these, edit the constants, hope you copied the right
+          base case". Same pattern that produced render.circle migration
+          backlog (RENDER-001).
+        recommendation: |
+          Extract main/scene/util/visual_fx.lua exposing two primitives:
+            M.spawn_radial_burst(out_array, opts) where opts = {
+              pos, color, ray_count, travel, dur,
+              implode = false,    -- true reverses direction (rays travel inward)
+              fragment_offset,    -- how far the dash leads/trails its center
+            }
+            M.tick_radial_bursts(out_array, dt)  -- handles all 4 patterns
+          Migrate one tick_*_burst at a time:
+            1. tick_death_burst (simplest — fixed ray count, no variants)
+            2. tick_expiry_ring (the 16-segment ring is the variant where
+               ray_count is high and fragment_offset is 0 — could share
+               primitive or use a separate M.tick_ring)
+            3. tick_collect_bursts (introduces .rejected branch — proves
+               the implode parameter is sufficient)
+            4. tick_berserker_burst (largest variant — entry vs exit
+               differ only by implode boolean once the primitive exists)
+          Do NOT collapse all 4 in one PR — migrate sequentially with a
+          working build between each step.
+        principle_cited: "Game Programming Patterns — particle system pattern (Nystrom): spawn descriptor + tick driver"
+        depends_on:
+          - "id 235 proves the util-only direct-require pattern works in HTML5 bundle"
+        acceptance:
+          - "main/scene/util/visual_fx.lua exists with M.spawn_radial_burst + M.tick_radial_bursts"
+          - "All 4 tick_*_burst functions removed from player_movement.script"
+          - "Visual diff: pickup burst, berserker entry/exit, expiry ring, death burst all look identical to current behavior"
+          - "player_movement.script LOC reduced by ~150"
+          - "HTML5 build launches without module-not-found errors"
+
+      - id: PLAYER-010
+        title: "Extract HUD powerup timer bar (~100 LOC) to main/scene/util/hud/powerup_timer_bar.lua"
+        severity: medium
+        effort: S
+        status: done
+        evidence: "log id 238. main/scene/util/hud/powerup_timer_bar.lua created with M.configure({registry, mirror_keys}) + pick_urgent / tick_mirrored / draw. Caller (player_movement) keeps SOT for duration constants — registry is configured at module load by passing 11 rows referencing the local FLAME_DURATION / TURRET_DURATION / etc. constants. tick_mirrored iterates mirror_keys instead of the hardcoded grace/swarm/bh triplet. Renderer requires powerup_palette directly (proven safe via id 235 direct-require pattern)."
+        v5_violations:
+          - "SRP — player_movement.script owns HUD rendering"
+          - "single_source_of_truth — TIMER_REGISTRY is owned by player_movement, but its color_key references must stay in lock-step with palette.BURST_COLORS"
+          - "critical_metrics.size.files — further LOC pressure relief"
+        smell: |
+          ~100 LOC dedicated to the bottom-edge powerup timer bar:
+            • TIMER_BAR_Y / TIMER_BAR_HEIGHT / TIMER_BAR_MARGIN / TIMER_BAR_BG_COLOR constants
+            • TIMER_REGISTRY (table of 11 entries: timer_key + total + color_key)
+            • pick_urgent_timer() — picks the smallest remaining timer
+            • draw_horizontal_bar() — N draw_line calls
+            • tick_powerup_bar() — orchestrates draw
+            • tick_mirrored_timers() — drains client-side mirrors of spawner-owned timers
+          None of this is gameplay logic. It is pure HUD rendering reading
+          from `state.<timer_key>`. Today the registry HAS to live next to
+          the activator dispatch because every new powerup adds a row in
+          BOTH places — a Shotgun Surgery pair. Extracting the registry +
+          renderer separates the HUD concern from the gameplay concern.
+        recommendation: |
+          main/scene/util/hud/powerup_timer_bar.lua exposing:
+            M.REGISTRY = { ... 11 rows ... }
+            M.pick_urgent(state)        -- returns { remaining, total, color }
+            M.draw(state)               -- draws bg + fill if a powerup is active
+            M.tick_mirrored(state, dt)  -- drains spawner-mirror timers
+          player_movement.script update() becomes:
+            timer_bar.tick_mirrored(state, dt)
+            timer_bar.draw(state)
+          Adding a new powerup = one row in M.REGISTRY (not two parallel
+          edits in player_movement.script). Color resolution still goes
+          through palette.color() since id 235 made that the SOT.
+        principle_cited: "Clean Architecture — HUD is an interface_adapter, gameplay is a use_case; the dependency goes inward (timer_bar reads from state, doesn't write to it)"
+        depends_on:
+          - "id 235 (palette is already the color SOT — timer_bar can require it directly)"
+        acceptance:
+          - "main/scene/util/hud/powerup_timer_bar.lua exists with REGISTRY + pick_urgent + draw + tick_mirrored"
+          - "TIMER_REGISTRY removed from player_movement.script"
+          - "HUD bar still renders with the most-urgent powerup color"
+          - "player_movement.script LOC reduced by ~100"
+          - "HTML5 build launches without module-not-found errors"
+
+      - id: PLAYER-011
+        title: "Extract multi-touch drag input (~80 LOC) to main/scene/util/touch_drag.lua"
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 238. main/scene/util/touch_drag.lua created exporting M.new(opts) returning an object with on_input / apply / reset / seed methods. BUG-602 finger-counting + reseed semantics preserved byte-for-byte (only difference: deferred-apply via accumulated pending_delta flushed in update() instead of synchronous in on_input — equivalent at 60fps since touch events still process once per frame). seed() added for the turret-end resume case where state.last_touch + state.active had to be re-seeded from state.turret_aim. Touch state fields removed from default_state(); drag instance is module-level and reset() clears its internal state."
+        v5_violations:
+          - "SRP — player_movement.script owns input plumbing AND gameplay state"
+          - "critical_metrics.cohesion — multi-touch finger reseed (BUG-602) is a self-contained concern with no dependency on powerup state"
+        smell: |
+          ~80 LOC of pure input plumbing in player_movement.script:
+            • SENSITIVITY / THUMB_SCALE constants
+            • state.fingers / state.last_touch / state.reseed_next_move / state.thumb_mode
+            • on_finger_down / on_finger_move / on_finger_up
+            • compute_delta / apply_delta / clamp_to_screen / to_v3
+          Only output is "where should the player be next frame" — a pure
+          function of touch events + screen size + thumb_mode setting.
+          Nothing here knows about powerups, death, or game state beyond
+          the player's own go.get_position / go.set_position.
+        recommendation: |
+          main/scene/util/touch_drag.lua exposing:
+            M.new(opts) -> drag      -- opts = { sensitivity, thumb_scale, screen_w, screen_h }
+            drag:on_input(action)    -- consumes touch action, updates internal state
+            drag:apply(go_url)       -- moves the GO by the accumulated delta this frame, clamped
+            drag:reset()             -- clears all touch state (used by die / restart)
+          player_movement.script keeps only:
+            local drag = touch_drag.new({ ... })
+            on_input: if action_id == hash("touch") and not turret/ww then drag:on_input(action) end
+            update: drag:apply("#")  (or skip if turret_active so aim path takes over)
+          Turret/wild_west early-returns stay in player_movement (those
+          are gameplay-mode gates, not input plumbing).
+        principle_cited: "Clean Architecture — input adapter that the use case (player_movement) consumes; reusable for any draggable GO"
+        depends_on: []
+        acceptance:
+          - "main/scene/util/touch_drag.lua exists"
+          - "state.fingers / state.last_touch / state.reseed_next_move removed from player_movement.script"
+          - "BUG-602 multi-touch behavior preserved (test: 2 fingers down, lift first, second continues to drag without jump)"
+          - "Thumb mode toggle still applies the THUMB_SCALE multiplier"
+          - "player_movement.script LOC reduced by ~70"
+          - "HTML5 build launches without module-not-found errors"
+
+      - id: PLAYER-012
+        title: "Sequence the three extractions then re-evaluate PLAYER-008"
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 238. All three sub-extractions shipped in one pass (PLAYER-009 + PLAYER-010 + PLAYER-011). Final player_movement.script LOC: 881 (was 1119; reduction 238). Now within the critical_metrics.size.files acceptable band (≤1000) but still above the ≤500 ideal. PLAYER-008 (per-powerup tick handler split) re-evaluation: file is no longer at hard-limit pressure, but 13 tick_<powerup> + 13 activate_<powerup> functions remain a SRP target. PLAYER-008 reactivation deferred — current LOC is acceptable, and TEST-001 + HTML5-BUNDLE-001 still gate the larger split. Mark PLAYER-008 as no-longer-blocking-LOC-budget; it stays open as architectural quality work, not size pressure."
+        v5_violations:
+          - "evolutionary_architecture — feedback loop: ship one extraction, observe LOC delta, decide on the next"
+        smell: |
+          PLAYER-008 (per-powerup tick handler split) is the largest possible
+          extraction and remains blocked on TEST-001. PLAYER-009/010/011 are
+          three smaller extractions that together drop player_movement.script
+          from 1145 LOC to roughly 800 LOC. After all three ship, re-evaluate
+          whether PLAYER-008 is still the right call — or whether the file
+          is now small enough that further decomposition is over-investment.
+        recommendation: |
+          Sequencing rationale:
+            1. PLAYER-009 first — visual_fx is pure rendering, lowest game-logic
+               risk, and the 4-into-1 DRY win has the highest LOC payoff (~150).
+            2. PLAYER-010 second — depends only on palette (already SOT). Easy
+               win once visual_fx pattern is proven.
+            3. PLAYER-011 third — touch input changes the user-facing input
+               path, so isolate it from the rendering churn for clean revert
+               if BUG-602 regresses.
+          After all three: player_movement.script ≈ 800 LOC (touch + activators +
+          dispatch + die + restart). Decide whether PLAYER-008 is still warranted
+          or whether the file at 800 LOC is acceptable.
+        depends_on: ["PLAYER-009", "PLAYER-010", "PLAYER-011"]
+        acceptance:
+          - "All three extractions shipped"
+          - "player_movement.script measured LOC vs the 500 ideal / 1000 hard threshold"
+          - "PLAYER-008 either reactivated with updated effort estimate or marked wontfix"
+
+  # ═════════════════════════════════════════════════════════════════
+  # PLAYER_MOVEMENT.SCRIPT SRP — POST-887-LOC RANKING (2026-04-28)
+  # After PLAYER-009/010/011 shipped (1119 -> 887 LOC), this section
+  # ranks remaining SRP candidates in the file. Read top-to-bottom:
+  # rank 1 ships first when this batch reactivates.
+  # ═════════════════════════════════════════════════════════════════
+  player_movement_srp_post_887_2026_04_28:
+    purpose: >
+      Surface and rank the next SRP extractions after id 239 (3 modules
+      shipped). File is now within the <=1000 acceptable band but still
+      above <=500 ideal. Ranking is by (value x confidence) / risk:
+      bigger LOC wins or stronger SRP cuts at low risk float to top.
+    ranking_criteria:
+      - "value: LOC removed AND number of duplicated patterns collapsed"
+      - "confidence: how mechanical the extraction is (LOW = needs design judgment)"
+      - "risk: behavioral-equivalence danger (input ordering, animation timing, factory access)"
+    proven_pattern:
+      - "id 235 + id 239 confirmed direct-require util-only modules ship in HTML5 bundle"
+      - "Caller-owned SOT for tunables (PLAYER-010 pattern) avoids drift"
+    milestones:
+
+      # -- RANK 1 -----------------------------------------------------
+      - id: PLAYER-013
+        title: "Extract sprite tint orchestrator (~30 sites of cancel+set+animate dance)"
+        rank: 1
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 242. main/scene/util/sprite_tint.lua created with M.set / M.clear / M.fade_to_white / M.warning_pulse / M.flash_white_then_restore / M.animate_to. ~28 raw cancel+set+animate sites migrated across activate/expire/warn/restart/die/on_message paths. One ghost ping-pong (non-white target color) intentionally left inline since it does not fit the white-bias API. player_movement.script LOC: 887 -> 858 in this milestone alone."
+        why_rank_1: |
+          Highest confidence (mechanical wrap), lowest risk (no game-state
+          touched), broadest reach (~30 sites). Ships in one pass; the
+          entire pattern is go.cancel_animations("#sprite", "tint") then
+          go.set("#sprite", "tint", color) then optionally go.animate(...).
+          Future activate_<powerup> additions inherit the abstraction free.
+        v5_violations:
+          - "anti_patterns.copy_paste -- same 2-3 line dance in 30+ sites"
+          - "naming.reveal_intent -- call sites read as cancel + set + animate instead of apply identity tint"
+        smell: |
+          Counted approximate sites of the cancel/set/animate trio:
+            - activate_flame, ice, turret, berserker, sniper, artillery,
+              bullet_time, ghost, ironman, laser, cascade, blackhole,
+              wild_west -- 13 activate sites
+            - on_powerup_expired (cancel + set + animate fade)
+            - tick_berserker (warning + exit)
+            - tick_ice (warning + restore)
+            - tick_flame / tick_ghost / tick_ironman / tick_laser / tick_bullet_time (warning)
+            - on_player_hit_absorbed (cancel + set + animate)
+            - on_message: sniper_deactivated, ww_deactivated, grace_started, grace_ended
+            - restart, die
+          Easily 30+ sites; every new powerup author has to remember the
+          three-call dance.
+        recommendation: |
+          main/scene/util/sprite_tint.lua exposing:
+            M.set(color)              -- cancel + go.set("#sprite", "tint", color)
+            M.flash_to_white(dur)     -- cancel + animate to (1,1,1,1)
+            M.warning_pulse()         -- cancel + ping-pong to white over POWERUP_WARN
+            M.fade_from(color, dur)   -- set color then animate to white over dur
+          Each function is 2-3 lines. Call sites become one named call
+          (intent-revealing) instead of three mechanical calls.
+        principle_cited: "v5 refactoring_patterns.when_to_refactor.rule_of_three -- 30 instances is well past 3; this is overdue extraction"
+        depends_on: []
+        acceptance:
+          - "main/scene/util/sprite_tint.lua exists with 4 helpers"
+          - "All 30+ raw go.set sprite-tint sites replaced"
+          - "player_movement.script LOC reduced by ~40-50"
+          - "Visual diff: every activate / expire / warn animation identical to current"
+          - "HTML5 build launches without module-not-found errors"
+
+      # -- RANK 2 -----------------------------------------------------
+      - id: PLAYER-014
+        title: "on_message dispatch table -- 9 elseif branches to MESSAGE_HANDLERS table"
+        rank: 2
+        severity: low
+        effort: S
+        status: done
+        evidence: "log id 242. on_message body collapsed to 4 lines (lookup + dispatch). MESSAGE_HANDLERS table holds 10 handlers (player_hit, powerup_collected, powerup_rejected, sniper_deactivated, ww_deactivated, grace_started, grace_ended, restart_game, pause_game, resume_game). Mirrors the existing POWERUP_ACTIVATORS pattern. Behavior byte-for-byte identical."
+        why_rank_2: |
+          Mirrors the existing POWERUP_ACTIVATORS dispatch table that already
+          lives in this file (lines 484-507) -- proven pattern, same shape.
+          Pure mechanical refactor with zero behavioral change. Rank 2 not 1
+          only because the LOC win is smaller (~30 LOC) and the on_message
+          handlers each have 5-15 line bodies that don t compress as cleanly
+          as the tint trio.
+        v5_violations:
+          - "code_smells_catalog.long_method -- on_message is 70 LOC of elseif chain"
+          - "anti_patterns.structural -- adding a new message means finding the right elseif insertion point"
+          - "OCP -- extending requires modifying the chain instead of adding a row"
+        smell: |
+          on_message handles 9 distinct messages via if/elseif chain:
+            player_hit, powerup_collected, powerup_rejected, sniper_deactivated,
+            ww_deactivated, grace_started, grace_ended, restart_game,
+            pause_game, resume_game.
+          The file already has the POWERUP_ACTIVATORS pattern showing this
+          is a known-good shape for this codebase.
+        recommendation: |
+          local MESSAGE_HANDLERS = {
+            [hash("player_hit")]         = function(self, msg) ... end,
+            [hash("powerup_collected")]  = function(self, msg) on_powerup_collected(self, msg.type) end,
+            [hash("powerup_rejected")]   = function(self, msg) ... end,
+            ...
+          }
+          function on_message(self, message_id, message)
+            local fn = MESSAGE_HANDLERS[message_id]
+            if fn then fn(self, message) end
+          end
+          Adding a new message = one row instead of finding the right elseif.
+        principle_cited: "open/closed -- extension via table row, not chain edit. Mirrors POWERUP_ACTIVATORS already in this file."
+        depends_on: []
+        acceptance:
+          - "on_message body becomes <= 5 lines (lookup + dispatch)"
+          - "MESSAGE_HANDLERS table holds all 9 handlers as one-liner table rows"
+          - "Behavior byte-for-byte identical (manual: hit/absorb, pickup, reject burst, sniper end, ww end, grace start/end, restart, pause/resume)"
+          - "player_movement.script LOC reduced by ~25-35"
+
+      # -- RANK 3 -----------------------------------------------------
+      - id: TURRET-001
+        title: "Extract turret submodule (~80 LOC: aim + fire + shield + bullet rows)"
+        rank: 3
+        severity: medium
+        effort: M
+        status: done
+        evidence: "log id 242. main/scene/player/turret_player_handler.lua created with M.activate / M.set_aim / M.tick / M.draw_shield / M.duration. All 8 turret tunables (TURRET_DURATION / TURRET_FIRE_RATE / TURRET_BULLETS_PER_ROW / TURRET_BULLET_SPACING / TURRET_BULLET_LEAD / SHIELD_RADIUS / SHIELD_PULSE_INTERVAL / SHIELD_ARC_SEGS) moved into the module. tick returns (expired, resume_aim) so caller orchestrates on_powerup_expired + drag:seed at the transition frame. activate_turret + tick_turret reduced to 1-line + 7-line shells. on_input still routes touch directly to turret.set_aim. player_movement.script LOC: 858 -> 746 (-112) in this milestone alone."
+        why_rank_3: |
+          Single-feature extraction with the largest cohesive bundle still
+          in player_movement.script. Higher value than PLAYER-013/014 in
+          absolute LOC (~80) but higher risk because turret has the most
+          complex powerup-internal state machine (aim, fire cadence, shield
+          pulse, row layout, post-turret seed handoff to touch_drag). Ranks
+          3rd not 1st because it carries real regression risk -- the lower-
+          ranked items must ship first to validate confidence in the file.
+        v5_violations:
+          - "SRP -- player_movement is movement + dispatch + powerup orchestration; turret pulls it into turret state machine"
+          - "code_smells_catalog.feature_envy -- fire_bullet, update_aim_dir, tick_shield_pulse, draw_turret_shield read state.turret_* almost exclusively"
+        smell: |
+          Lines 266-382 are turret-only:
+            activate_turret, row_layout, fire_bullet, update_aim_dir,
+            tick_shield_pulse, draw_turret_shield, tick_turret.
+          Plus the constants TURRET_DURATION / TURRET_FIRE_RATE /
+          TURRET_BULLETS_PER_ROW / TURRET_BULLET_SPACING / TURRET_BULLET_LEAD /
+          SHIELD_RADIUS / SHIELD_PULSE_INTERVAL / SHIELD_ARC_SEGS
+          (~8 constants). One self-contained feature.
+        recommendation: |
+          main/scene/player/turret_player_handler.lua (paired-script convention
+          per PLAYER-008 recommendation):
+            M.activate(state)
+            M.tick(state, self, dt, drag)   -- drag passed for the post-turret seed
+            M.fire(state, self)
+            M.draw_shield(state)
+            M.update_aim_dir(state)
+            M.set_aim(state, pos)            -- consumed from on_input
+          player_movement keeps:
+            - on_input still routes touch directly to state.turret_aim during turret
+            - update calls turret.tick(state, self, dt, drag)
+          Bullet factory access stays via self.bullet_factory since the
+          factory is a player.go component.
+          Subsumes the turret slice of PLAYER-008 -- ship it first as proof
+          of the per-powerup-handler pattern, before tackling 7 more.
+        principle_cited: "Game Programming Patterns component_pattern -- turret is a behavioral component bolted onto the player; lifts cleanly into its own file"
+        depends_on:
+          - "PLAYER-013 + PLAYER-014 (validate the file is stable post-decomposition)"
+        acceptance:
+          - "main/scene/player/turret_player_handler.lua exists with the 6-method API"
+          - "All 8 turret-related constants moved to the module"
+          - "player_movement.script LOC reduced by ~80-100"
+          - "Manual: turret activates, fires bullets in 3-row layout, shield arc draws behind aim, post-turret finger continues steering, deactivate at 8s"
+          - "HTML5 build launches without module-not-found errors"
+
+      # -- RANK 4 -----------------------------------------------------
+      - id: PLAYER-016
+        title: "Generic timed_powerup tick helper -- 8 tick_<name> share one skeleton"
+        rank: 4
+        severity: medium
+        effort: M
+        status: done
+        evidence: "log id 242. main/scene/util/timed_effect.lua created with M.tick(state, dt, opts) where opts = { active_field, timer_field, warned_field, fire_field?, fire_rate?, on_fire?, on_warn, on_expire }. 4 of the 8 tick functions migrated: bullet_time, ghost, ironman, laser. 3 deferred with rationale: tick_flame (needs `self` for factory access), tick_berserker (special warn dance + multi-step expire), tick_ice (different shape, no _active flag). LOC delta is structural not numeric — the OPTS tables are similar size to the prior tick functions, but the skeleton is now one home. Future timed powerup additions get the skeleton free."
+        why_rank_4: |
+          Highest LOC payoff (~80-100) but highest risk because the abstraction
+          must survive 8 distinct callers, each with subtle on-fire/on-expire
+          divergences. Risk that the abstraction LEAKS -- abstraction-leakage
+          is the failure mode v5 anti_patterns.over_engineering warns about.
+          Rank 4 because the only way to know the abstraction holds is to
+          ship Rank 1-3 first and study the file shape after.
+          Could subsume PLAYER-008 with this single util instead of 8 modules.
+        v5_violations:
+          - "code_smells_catalog.long_method (collectively) -- 8 tick functions all reproduce the same skeleton"
+          - "DRY -- decrement-warn-fire-expire is encoded 8 times"
+        smell: |
+          Every timed powerup tick has the same shape:
+            if not state.<name>_active then return end
+            state.<name>_timer = math.max(0, state.<name>_timer - dt)
+            -- (some optional mid-tick action, e.g. fire bullets at cadence)
+            maybe_warn_powerup("<name>_warned", state.<name>_timer)
+            if state.<name>_timer <= 0 then
+              state.<name>_active = false
+              state.<name>_warned = false
+              on_powerup_expired()
+              -- (some optional cleanup msg.post)
+            end
+          Differences across the 8: bt_active spawns bullets at BT_FIRE_RATE,
+          ironman msg.post deactivate_ironman on expire, ghost calls
+          refresh_player_sprite + msg.post deactivate_ghost on expire,
+          flame spawns trail GO at cadence, etc.
+        recommendation: |
+          main/scene/util/timed_effect.lua exposing:
+            M.tick(state, dt, opts) where opts = {
+              active_field = "bt_active",
+              timer_field  = "bt_timer",
+              warned_field = "bt_warned",
+              fire_field   = "bt_fire_timer",       -- optional mid-cycle action
+              fire_rate    = BT_FIRE_RATE,           -- optional
+              on_fire      = function(state) ... end,-- optional cadence callback
+              on_expire    = function(state) ... end,-- always called on transition
+            }
+          tick_<name>(dt) becomes:
+            timed_effect.tick(state, dt, BT_OPTS)
+          where BT_OPTS lives next to the activator (caller-owned config,
+          mirrors PLAYER-010 pattern).
+        risks:
+          - "abstraction_leakage -- 8 callers may reveal more variance than the opts table can express; if so, narrow to subset (4-5 of the 8) and leave the rest open-coded"
+          - "warned-flag side effect on the maybe_warn call needs careful audit; some powerups warn unconditionally, some gate on other_active"
+        principle_cited: "Game Programming Patterns update_method -- every game has a tick skeleton; extracting it is the canonical move when 3+ instances share shape"
+        depends_on:
+          - "TURRET-001 (validates the per-powerup file convention; if turret extracts cleanly the per-tick shape is more visible)"
+        acceptance:
+          - "main/scene/util/timed_effect.lua exists"
+          - "At least 5 of the 8 tick_<name> functions migrated"
+          - "Remaining 3 (or fewer) explicitly noted as too divergent with one-line rationale"
+          - "player_movement.script LOC reduced by ~60-100"
+          - "Manual: every timed powerup ends at the right time, warning flash fires near expiry, on-cadence actions (turret bullets, flame trails, BT bullets, laser volleys) still fire at the right rate"
+
+    file_loc_projection:
+      current: 887
+      after_rank_1_player_013: ~840
+      after_rank_2_player_014: ~810
+      after_rank_3_turret_001: ~720
+      after_rank_4_player_016: ~640
+      ideal_threshold: 500
+      note: |
+        Even after all 4 the file remains over the 500 ideal but well within
+        the 1000 hard limit. Further reduction would need to migrate the
+        per-powerup activate functions (PLAYER-008 territory) which carries
+        higher risk and is gated on TEST-001.

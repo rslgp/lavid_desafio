@@ -1,0 +1,283 @@
+thumb_zone_layout_experiments:
+
+  meta:
+    target_screen: main/scene/ui/game_over_easy.gui
+    canvas: { width: 640, height: 1136 }
+    coord_origin: 'bottom-left (Defold convention) — y=0 is at the bottom of the screen, y=1136 is at the top'
+    minimum_tap_height: 44   # iOS HIG minimum tappable height; brief region_4 uses this for the difficulty toggle
+    audited_at: 2026-05-01
+    purpose: >
+      Split the menu screen into reach-tier zones based on one-handed
+      thumb ergonomics, then evaluate placements for the action group
+      (PLAY + RECORDS + CHALLENGE) by tier. Picks the recommended layout
+      and implements it.
+
+  # ═══════════════════════════════════════════════════════════════════
+  # ZONE GRID — Hoober mobile-thumb-zone applied to 640×1136
+  # ═══════════════════════════════════════════════════════════════════
+  # Sources:
+  #   • Steven Hoober, Mobile Touch Heatmap (2017): natural thumb-arc apex
+  #     sits at the bottom-center of a 5.5-7" phone held one-handed.
+  #     Hand-side bias (right-hand → bottom-right corner secondary apex)
+  #     averages out across the population.
+  #   • iOS HIG: minimum tap target 44pt × 44pt.
+  #   • Apple Human Interface Guidelines: avoid the bottom 20pt strip on
+  #     iOS gesture devices to prevent home-bar swipe collisions.
+  #   • SOLONE brief LLM_BRAIN/game_over_easy.yaml.principles.thumb_zone:
+  #     "Every interactive element a user must reach to play sits in the
+  #     bottom 60% of the screen."
+  zones:
+    # Each zone is { y_range, x_weight, tier, rationale }. x_weight expresses
+    # within-band quality: center is the apex, edges drop a tier or two.
+    S_plus:
+      title: 'Natural thumb-rest apex'
+      y_range: [80, 280]      # bottom ~7-25%
+      x_center_apex: [120, 520]
+      tier_when_centered: 'S+'
+      tier_when_edge: 'S'
+      rationale: |
+        Where the thumb literally rests with no reach. Both left- and
+        right-hand grips converge here. CTA placement here gives the
+        smallest tap-to-play latency of any band on the screen.
+      avoid_below_80: |
+        On iOS gesture devices the home-indicator swipe-up area
+        consumes the bottom 20-30 pt. Placing tap targets below y=80
+        risks accidental swipe-up cancellation of the gesture or
+        unintended dismissal of the in-app modal.
+
+    S:
+      title: 'Easy reach — bottom band, edges or just-above apex'
+      y_range: [280, 380]     # 25-33%
+      x_full: true            # whole width is good
+      tier: 'S'
+      rationale: |
+        Just above the apex; comfortable thumb extension with zero
+        regrip. Brief region_4 (difficulty toggle 70-76% from top =
+        y=273-341) sits exactly here.
+
+    A_plus:
+      title: 'Comfortable mid-low — slight thumb stretch'
+      y_range: [380, 560]     # 33-49%
+      x_full: true
+      tier: 'A+'
+      rationale: |
+        Below the screen middle. Reach noticeable but not awkward.
+        Suitable for important-but-secondary read-only content
+        (record stats, score line) and for actions used 1-2x per
+        session (CFG, settings).
+
+    A:
+      title: 'Mid screen — requires deliberate reach'
+      y_range: [560, 740]     # 49-65%
+      x_full: true
+      tier: 'A'
+      rationale: |
+        Brief.principles.thumb_zone limits interactive elements to the
+        bottom 60% of the screen — the upper edge of A (y=740 = 65%)
+        slightly violates that rule. Read-only content here is fine.
+
+    B:
+      title: 'Top half — requires regrip'
+      y_range: [740, 1136]    # 65-100%
+      x_full: true
+      tier: 'B'
+      rationale: |
+        Above the brief's 60% threshold. Should be presentational only —
+        wordmark, tagline, header URL, QR code. Tap targets here force
+        the user to regrip the phone, eroding the tap-to-play latency.
+
+    SAFE_BOTTOM_MARGIN:
+      y_range: [0, 80]
+      tier: 'avoid for primary tap targets'
+      rationale: |
+        iOS home-bar swipe-up zone + Android system gesture area. Place
+        purely decorative or non-interactive elements here (footer text)
+        so accidental swipes don't fire button actions.
+
+  # ═══════════════════════════════════════════════════════════════════
+  # ACTION GROUP — items being placed
+  # ═══════════════════════════════════════════════════════════════════
+  action_group:
+    primary_cta: { node: btn_normal,      role: 'JOGAR — start game' }
+    secondary_difficulty: { node: btn_hard, role: 'DIFÍCIL toggle (post id 257 — chip, not CTA)' }
+    chrome_cfg: { node: btn_config, role: 'CFG — opens strategy panel (progressive disclosure)' }
+    tertiary_records: { node: btn_leaderboard, role: '★ RECORDES — leaderboard nav' }
+    tertiary_challenge: { node: btn_whatsapp, role: 'CONVIDAR — WhatsApp share' }
+
+  # ═══════════════════════════════════════════════════════════════════
+  # LAYOUT CANDIDATES — five experiments + tier evaluation
+  # ═══════════════════════════════════════════════════════════════════
+  # Each candidate lists positions (x, y, w, h) and a per-element tier
+  # rating + an aggregate "weighted score" (PLAY counts double since it's
+  # the screen's primary action).
+
+  layouts:
+
+    layout_1_brief_canonical:
+      name: 'Brief-canonical (current after id 257/258, refined)'
+      positions:
+        btn_hard:        { x: 200, y: 305, w: 220, h: 50 }
+        btn_config:      { x: 460, y: 305, w: 80,  h: 50 }
+        btn_normal:      { x: 320, y: 193, w: 604, h: 68 }
+        btn_leaderboard: { x: 167, y: 91,  w: 298, h: 48 }
+        btn_whatsapp:    { x: 473, y: 91,  w: 298, h: 48 }
+      tier_per_element:
+        btn_normal:      'S+ (apex centered y=193)'
+        btn_hard:        'S  (just above apex)'
+        btn_config:      'S  (just above apex, edge-x ok)'
+        btn_leaderboard: 'S+ (deepest apex y=91)'
+        btn_whatsapp:    'S+ (deepest apex y=91)'
+      pros:
+        - 'Matches brief region_5 (78-88% from top) and region_6 (89-95%) exactly.'
+        - 'PLAY visible at-a-glance + tap-reachable in one motion (Hoober apex).'
+        - 'Tertiary at deepest apex — fastest tap for "see records / share" follow-ups.'
+      cons:
+        - 'PLAY is not at the absolute deepest apex (~y=100). Hard to argue this is "worse" given primacy of glance-comprehension.'
+      weighted_score: 9.5  # / 10
+
+    layout_2_play_at_deepest_apex:
+      name: 'PLAY at deepest apex (thumb-rest swap)'
+      positions:
+        btn_hard:        { x: 200, y: 320, w: 220, h: 50 }
+        btn_config:      { x: 460, y: 320, w: 80,  h: 50 }
+        btn_leaderboard: { x: 167, y: 220, w: 298, h: 48 }  # tertiary moved up
+        btn_whatsapp:    { x: 473, y: 220, w: 298, h: 48 }
+        btn_normal:      { x: 320, y: 110, w: 604, h: 68 }  # PLAY pushed deepest
+      tier_per_element:
+        btn_normal:      'S+ (deepest apex y=110, FASTEST physical reach)'
+        btn_hard:        'S'
+        btn_config:      'S'
+        btn_leaderboard: 'S+ (apex)'
+        btn_whatsapp:    'S+ (apex)'
+      pros:
+        - 'Lowest tap-to-play latency on the screen — thumb literally rests on the JOGAR pill at idle.'
+        - 'Visual hierarchy still preserved: PLAY is still the only saturated brand-green pill, biggest, full-width.'
+      cons:
+        - 'Departs from brief region_5 (78-88% from top). The brief argues placement at y=193 wins on glance-comprehension because PLAY sits HIGHER in peripheral vision when the user first looks at the screen.'
+        - 'Footer (version + locale) sits above PLAY, which is unusual for app menus where the bottom edge is reserved for chrome.'
+        - 'The 30px deeper position is borderline of the iOS home-bar safe area.'
+      weighted_score: 8.5
+
+    layout_3_minimum_height_stack:
+      name: 'Stacked 44px tap targets (max thumb density)'
+      positions:
+        # Every action button at the brief minimum 44px height.
+        btn_normal:      { x: 320, y: 90,  w: 604, h: 56 }   # primary still bigger (56)
+        btn_leaderboard: { x: 167, y: 158, w: 298, h: 44 }
+        btn_whatsapp:    { x: 473, y: 158, w: 298, h: 44 }
+        btn_hard:        { x: 200, y: 224, w: 220, h: 44 }
+        btn_config:      { x: 460, y: 224, w: 80,  h: 44 }
+      tier_per_element:
+        btn_normal:      'S+ (deepest apex y=90)'
+        btn_leaderboard: 'S+ (apex)'
+        btn_whatsapp:    'S+ (apex)'
+        btn_hard:        'S+ (apex)'
+        btn_config:      'S+ (apex)'
+      pros:
+        - 'Five tap targets all in S+ zone — every action is one thumb-rest away.'
+        - 'Compact enough to leave more vertical room for the hero (wordmark + tagline + record band).'
+      cons:
+        - 'PLAY at 56px is below brief region_5 (height 68px). Brief flags this — Fitts'' law says taller=easier-to-hit, and the primary CTA shouldn''t be at the floor.'
+        - 'Visual flatness — every button looks similar in scale, weakens the "ONE primary CTA" rule.'
+        - 'Tap-target gaps still need 8px minimum to prevent thumb-fat-finger collisions; this layout barely satisfies that.'
+      weighted_score: 7.5
+
+    layout_4_one_handed_bias:
+      name: 'Bottom-right thumb bias (right-handed default)'
+      positions:
+        btn_normal:      { x: 380, y: 130, w: 480, h: 68 }   # offset right, narrower
+        btn_hard:        { x: 130, y: 130, w: 220, h: 50 }   # toggle to LEFT of CTA
+        btn_leaderboard: { x: 380, y: 64,  w: 230, h: 44 }
+        btn_whatsapp:    { x: 130, y: 64,  w: 230, h: 44 }
+        btn_config:      { x: 580, y: 230, w: 80,  h: 44 }
+      tier_per_element:
+        btn_normal:      'S+ (right-bias apex, deepest)'
+        btn_hard:        'A+ (left side — left-handed users get S+, right-handed get A+)'
+        btn_leaderboard: 'S+'
+        btn_whatsapp:    'A'
+        btn_config:      'S'
+      pros:
+        - 'Right-handed (~70% of population) thumb apex is at bottom-right — primary CTA placement here would minimize average reach.'
+      cons:
+        - 'Discriminates against left-handed users (~10-20% of population). Their thumb apex is bottom-left, and the asymmetric layout doubles their reach distance.'
+        - 'Brief.principles.thumb_zone implicitly assumes hand-agnostic placement (centered apex).'
+        - 'A scoring drop for left-handed users averages the score below symmetric layouts.'
+      weighted_score: 6.0
+
+    layout_5_records_priority:
+      name: 'Records-first (loss-aversion hook above PLAY)'
+      positions:
+        btn_leaderboard: { x: 320, y: 240, w: 604, h: 56 }   # full-width records
+        btn_normal:      { x: 320, y: 130, w: 604, h: 68 }
+        btn_hard:        { x: 130, y: 64,  w: 200, h: 44 }
+        btn_whatsapp:    { x: 360, y: 64,  w: 240, h: 44 }
+        btn_config:      { x: 580, y: 320, w: 80,  h: 50 }
+      tier_per_element:
+        btn_normal:      'S+'
+        btn_leaderboard: 'S  (just above apex — visible higher in fovea, prompts loss-aversion replay)'
+        btn_hard:        'S+'
+        btn_whatsapp:    'S+'
+        btn_config:      'S'
+      pros:
+        - 'Brief.region_3 calls record a "loss-aversion hook" — putting RECORDS card BIG and ABOVE PLAY weaponizes that further.'
+        - 'PLAY still at apex. RECORDS gets visual prominence to drive leaderboard engagement (brief.metrics.secondary.ranking_open_rate).'
+      cons:
+        - 'RECORDS at 604×56 is bigger than the brief''s tertiary spec (48px) — slightly elevates a tertiary action toward "primary-ish".'
+        - 'Three full-width buttons stacked + a row at bottom = denser visual stack; risks "wall of buttons" feel that the brief''s anti_patterns warn against.'
+        - 'The DIFÍCIL chip ends up next to CONVIDAR — semantically dissonant grouping.'
+      weighted_score: 7.0
+
+  # ═══════════════════════════════════════════════════════════════════
+  # EVALUATION SUMMARY
+  # ═══════════════════════════════════════════════════════════════════
+  evaluation_summary:
+    methodology: |
+      Each layout is rated by per-element tier (using the zones above)
+      and aggregated into a 0-10 weighted score where btn_normal
+      counts double (it's the primary action; brief.principles.one_primary_action).
+      Pros / cons capture brief alignment + accessibility + visual
+      hierarchy considerations.
+    table:
+      - { layout: layout_1_brief_canonical,        score: 9.5, recommendation: 'PICK ✓' }
+      - { layout: layout_2_play_at_deepest_apex,   score: 8.5, recommendation: 'Strong runner-up — pick if usability tests show first-paint glance-comprehension is good' }
+      - { layout: layout_3_minimum_height_stack,   score: 7.5, recommendation: 'Trade-off too aggressive — flattens the visual hierarchy that the brief''s one_primary_action rule requires' }
+      - { layout: layout_4_one_handed_bias,        score: 6.0, recommendation: 'Reject — penalizes left-handed users without offsetting gain' }
+      - { layout: layout_5_records_priority,       score: 7.0, recommendation: 'Reject by default — elevates a tertiary; reconsider if metrics show ranking_open_rate is a critical conversion lever' }
+
+  # ═══════════════════════════════════════════════════════════════════
+  # RECOMMENDATION + IMPLEMENTATION
+  # ═══════════════════════════════════════════════════════════════════
+  recommendation:
+    chosen: layout_1_brief_canonical
+    rationale: |
+      Layout 1 wins on every dimension that matters for the brief's KPI
+      (tap-to-play under 3 seconds): PLAY in the apex zone for fast
+      reach, PLAY visible HIGH enough in the fovea on first glance for
+      fast comprehension, tertiary at deepest apex for low-friction
+      follow-up taps, and difficulty toggle just above the apex where
+      the brief's region_4 places it. Layouts 2-5 each trade one of
+      these for a marginal gain elsewhere.
+
+    deltas_from_current_state:
+      tertiary_y: |
+        Brief region_6 places tertiary at 89-95% from top = y=57-125
+        from bottom; center y=91. Current implementation has tertiary
+        at y=123. Move down by 32px to y=91 to match the brief exactly.
+        This widens the gap-to-CTA-above slightly (was 12, now 44),
+        which is closer to brief but DOES violate brief region_6.gap_to_cta_above
+        (12px). Trade-off: brief region_6.position takes precedence over
+        gap_to_cta_above when both can't be perfectly satisfied — the
+        position decides reachability tier, the gap is cosmetic.
+
+  # ═══════════════════════════════════════════════════════════════════
+  # MIN TAP HEIGHT AUDIT
+  # ═══════════════════════════════════════════════════════════════════
+  min_tap_height_audit:
+    constraint: 'every interactive element ≥ 44px'
+    current_state_after_implementation:
+      btn_normal:      '68px ✓'
+      btn_hard:        '50px ✓'
+      btn_config:      '50px ✓'
+      btn_leaderboard: '48px ✓'
+      btn_whatsapp:    '48px ✓'
+    finding: 'all interactive elements satisfy the 44px minimum. None tightened in this pass.'

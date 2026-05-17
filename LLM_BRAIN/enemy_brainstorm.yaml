@@ -1,0 +1,1253 @@
+# ═════════════════════════════════════════════════════════════════════════
+# SOLONE Enemy Pattern Brainstorm — Tier S+ and S
+#
+# Data-driven proposals informed by /balance/pack snapshot 2026-05-02
+# (n=640, 168h window). Each entry is self-contained: mechanic spec, the
+# data signal it addresses, target danger_index, phase placement, code-
+# impact estimate, falsifiable prediction.
+#
+# Read protocol for an LLM:
+#   1. Skim meta.data_snapshot to see what the data is saying
+#   2. Pick the entry whose data_justification matches the gap you're
+#      planning to close
+#   3. Cross-reference balance_telemetry_roadmap.yaml for any required
+#      data coverage that must ship FIRST before this pattern can be
+#      data-tuned (e.g. kill_kind for Pulse Charger telegraph timing)
+#   4. Cite this file's strategy_id in the log entry when implementing
+# ═════════════════════════════════════════════════════════════════════════
+
+enemy_brainstorm:
+
+  meta:
+    version: "1.6.0"
+    created: "2026-05-02"
+    last_updated: "2026-05-17 (v1.6.0 — second saturation-pass after id 355. Per user 'continue to update until there is nothing to improve'. 3 more A-tier additions then stopped at YAGNI: (1) design_principles_compliance compact blocks added to the 6 remaining pending entries (PULSE / PACK / SENT / SPLIT / TETH / PHAS) for consistency with 8_laser_beam's full audit — every entry now has explicit principle PASS/rationale at ship-day-readable position; (2) NEW kill_kind_enum_snapshot_2026_05_17 section under meta.cross_brainstorm_dependency_map — current 2 shipped values (tackle, touch) + 5 planned per-entry extensions with ship_blocker per row + ship_protocol; (3) NEW strategy_sunset_protocol — tier ladder (re_tune → re_tier → sunset) for entries whose retro_14d outcome lands falsified after 3 consecutive rollback windows; autopsy_block_template + historical_precedent (none-yet). Stopped: pre_ship_checklists for PACK/SENT/SPLIT/TETH/PHAS rejected as YAGNI (just-in-time when next-up beats pre-stage that drifts). PRIOR v1.5.0 — saturation-pass after taxonomy-complete state declared. id 355 added 7 sections per 'update until have nothing to improve': [S+] brainstorm_taxonomy_complete_2026_05_17 marker + unrepresented_family_coverage_2026_05_17 (every gap addressed in design); [S] 8_laser_beam.pre_ship_checklist (mirrors PULSE pattern from id 340) + cross_brainstorm_dependency_map (centralized refs to powerup_brainstorm / powerup_discoverability_brainstorm / balance_telemetry_roadmap / balance_yaml / principal_playbook) + pending_retro_slots index (7 pending entries indexed); [A] design_principles_compliance audit on 8_laser_beam + velocity_target.mode_post_taxonomy_complete + shipped_log template comments. Stopped when next-best dropped to B-tier (per-entry compliance audit for already-vetted entries; status_history blocks; speculative tier promotions). PRIOR v1.4.0 (2026-05-17) — NEW 8_laser_beam tier-S entry: telegraphed_aoe linear-beam sibling of 2_pulse_charger.)"
+    purpose: >
+      Tier S+ and S new enemy strategies derived from the current
+      /balance/pack signal. Each entry is sized to be a single
+      log-entry implementation (medium risk class per principal_playbook
+      risk_ladder) and includes everything an LLM needs to implement it
+      end-to-end without re-deriving the data justification.
+    audience: "LLM or principal engineer planning the next enemy-pattern milestone"
+    cross_references:
+      principal_playbook:        "LLM_BRAIN/v1_0_solone_principal_coding_playbook.yaml — danger_index rules + risk_ladder + post_change_audit"
+      balance_yaml:              "balance.yaml — PHASE_PATTERNS + PHASE_SPAWN_INTERVALS + TACKLE_*"
+      telemetry_roadmap:         "LLM_BRAIN/balance_telemetry_roadmap.yaml — pending telemetry gaps; cite when a pattern needs new data"
+      strategies_lua:            "main/scene/util/strategies.lua — strategy ID enum (next available ids: 11 reserved, 13+ free)"
+      enemy_script:              "main/scene/enemy/enemy.script — STRATEGY_TARGET_RESOLVERS + draw_strategy_indicator + tick"
+      spawner_script:            "main/scene/arena/spawner.script — PHASE_PATTERNS + create_enemy"
+      log:                       "log_refactor_llm_claude.yaml — append entry citing strategy_id when shipped"
+
+    # Added 2026-05-17 (id 355). Sister brainstorms whose decisions
+    # intersect with enemy strategy ships. Each row names the boundary,
+    # the kind of decision that crosses it, and the protocol that keeps
+    # the two brainstorms in sync. Centralizes scattered cross-refs that
+    # were previously embedded inside individual entries.
+    cross_brainstorm_dependency_map:
+      powerup_brainstorm:
+        path: "LLM_BRAIN/powerup_brainstorm.yaml"
+        boundary: "shared dev-test keyspace (KEY_TO_STRATEGY vs KEY_TO_POWERUP in spawner.script:on_input)"
+        protocol: "Before claiming a dev_test_key, run collision_audit_protocol (added id 333). When letters reserved here are taken (d/f/k/l/x/z), fall through to powerup_brainstorm.coordination_with_enemy_brainstorm punctuation list (KEY_LBRACKET taken by laser_fence; KEY_RBRACKET reserved for decoy; KEY_PERIOD claimed today by LASER_BEAM; remaining = KEY_COMMA + KEY_TAB)."
+        sync_artifact: "next_free_letters_2026_05_02 (here) + next_free_punctuation_2026_05_17 (here, added id 355) + powerup_brainstorm.dev_test_spawn_key.coordination_with_enemy_brainstorm (sister)."
+        validated_incidents: "id 333 KEY_N collision between BRUTE (this brainstorm) + laser_fence (powerup_brainstorm) caught by the caveats block; collision_audit_protocol codified after."
+      powerup_discoverability_brainstorm:
+        path: "LLM_BRAIN/powerup_discoverability_brainstorm.yaml"
+        boundary: "shared visual_fx primitives (draw_wavy / draw_beam / expanding-ring)"
+        protocol: "Beam-shape draws are at rule_of_three: laser_handler + laser_fence_handler + LASER_BEAM = 3 callers. Promote draw_wavy from laser_fence_handler to render util at LASER_BEAM ship time. After extraction, sister brainstorm's powerup-side beams (laser_fence_handler, future powerups) consume the same primitive."
+        sync_artifact: "8_laser_beam.code_impact.files cites the extraction; sister brainstorm's deferred_unblock_dependency_graph.sprite_atlas_6_powerups will reference the shared primitive once it lands."
+      balance_telemetry_roadmap:
+        path: "LLM_BRAIN/balance_telemetry_roadmap.yaml"
+        boundary: "kill_kind enum + per-strategy telemetry fields that enable danger_index attribution"
+        protocol: "Each new strategy ship extends kill_kind enum (telemetry.lua + server.js validators). depends_on_telemetry.required_pre_ship on each entry here flags the dependency; the telemetry_roadmap is the SOT for what telemetry fields exist."
+        sync_artifact: "depends_on_telemetry blocks on each strategy entry + balance_telemetry_roadmap shipped_2026_05_* annotations."
+        validated_shipments: "ENEMY-TEL-001 (kill_kind, log 283) unblocked BRUTE ship; ENEMY-TEL-002 (heat_at_death, log 317) unblocked PULSE nice-to-have; dodge_count (scoreboard.dodges, log 353) provides cross-strategy dodge signal."
+      balance_yaml:
+        path: "balance.yaml"
+        boundary: "tunable constants per shipped strategy (BRUTE_WINDUP_S, BRUTE_CAP, etc.)"
+        protocol: "On strategy ship, each tunables_proposed entry lands as a balance.yaml row with history + range + notes. scripts/check_balance_sync.sh verifies code/yaml sync."
+        sync_artifact: "balance.yaml POWERUP / TUNABLE sections + scripts/check_balance_sync.sh check_constant rows."
+      principal_playbook:
+        path: "LLM_BRAIN/v1_0_solone_principal_coding_playbook.yaml"
+        boundary: "decision frameworks (conviction_budget, two_dimensional_pattern_picks, falsifiable_prediction_discipline, single_player_ceiling_vs_median_floor)"
+        protocol: "Strategy ship decisions consult mental_models_and_decision_frameworks. Anti-pattern checks (e.g. variety_injection_without_danger_check from id 268 retro) gate phase_pattern_insertion choices."
+        sync_artifact: "new_strategy_design_protocol (here) explicitly cites playbook quadrants + lessons feeding back into playbook_as_deliverable."
+      direction_of_dependency: |
+        This brainstorm DEPENDS ON the 5 sisters above for SOT (key reservations,
+        visual primitives, telemetry shape, balance tunables, decision frameworks).
+        It DOES NOT export decisions to them — each sister has its own scope.
+        When a strategy ship requires extending a sister's scope (e.g. kill_kind
+        enum extension for 'laser_beam'), the change lands in the sister AS
+        PART OF the strategy ship pass, not before, not after.
+
+    # Added 2026-05-17 (id 356). Snapshot of the kill_kind enum: currently
+    # shipped values + planned per-entry extensions. Each strategy ship that
+    # introduces a new lethality channel REQUIRES this enum to be extended
+    # (telemetry.lua validator + server.js validateScorePayload + downstream
+    # /balance/enemies aggregation). Centralizing here makes the cross-cut
+    # visible at brainstorm-read time.
+    kill_kind_enum_snapshot_2026_05_17:
+      sot: "telemetry.lua payload_death.body.kill_kind (client) + server.js scoreboard.kill_kind column (server). String enum; server stores as TEXT, no validator allow-list currently."
+      shipped_values:
+        - { value: "tackle",  source_strategy: "any (when self.tackle_timer > 0 at touch)", shipped_in_log: 283, shipped_with: "ENEMY-TEL-001" }
+        - { value: "touch",   source_strategy: "any (default fall-through)",                shipped_in_log: 283, shipped_with: "ENEMY-TEL-001" }
+      planned_extensions:
+        - { value: "brute_lunge",  source_strategy: "1_telegraphed_brute (id 13)", ship_blocker: "BRUTE retro pending (~2026-05-16)", anticipated_ship: "with BRUTE retro lessons; tackle/touch may already cover BRUTE deaths until then" }
+        - { value: "pulse_ring",   source_strategy: "2_pulse_charger (id 14)",     ship_blocker: "PULSE ship pass",                    anticipated_ship: "with PULSE code-ship" }
+        - { value: "laser_beam",   source_strategy: "8_laser_beam (id 20)",        ship_blocker: "LASER_BEAM ship pass",                anticipated_ship: "with LASER_BEAM code-ship; cited in 8_laser_beam.pre_ship_checklist + depends_on_telemetry.required_pre_ship" }
+        - { value: "tether_line",  source_strategy: "6_tether_pair (id 18)",       ship_blocker: "TETH ship pass + ENEMY-TEL-005",      anticipated_ship: "co-ship with ENEMY-TEL-005 (distance_to_killing_enemy)" }
+        - { value: "phase_touch",  source_strategy: "7_phase_shifter (id 19)",     ship_blocker: "PHAS ship pass",                      anticipated_ship: "with PHAS code-ship; distinguishes 'killed during tangible' from generic touch" }
+      ship_protocol: |
+        Each strategy that introduces a new kill_kind value MUST:
+          1. Set self.kill_kind_pending = "<new_value>" in the kill-commit
+             branch of enemy.script (mirror ENEMY-TEL-001 pattern: compute_kill_kind
+             at on_player_touch captures the categorical at the moment of contact).
+          2. Add a server.js validator allow-list entry IF allow-list is later
+             introduced (currently TEXT-permissive; if validation tightens, this
+             list is the SOT).
+          3. Update this snapshot block: move row from planned_extensions to
+             shipped_values + record shipped_in_log + shipped_with.
+        WITHOUT this, deaths attribute to "touch" generically; the per-strategy
+        danger_index breakdown in /balance/enemies loses fidelity.
+
+    # Added 2026-05-17 (id 356). Protocol for strategies whose retro_14d.
+    # falsifiable_prediction_outcome lands "falsified_high" (too punishing)
+    # or "falsified_low" (ignorable) and the rollback signal is triggered.
+    # Without this, the brainstorm has no policy on "when do we DROP a
+    # strategy?" vs "when do we re-tune?". Aligns with
+    # principal_playbook.mental_models_and_decision_frameworks.same_day_correction_tempo.
+    strategy_sunset_protocol:
+      when_to_run: "After retro_14d.rollback_executed is populated AND the post-rollback observation window (another 14d) shows the danger_index still outside the target band by > 50% magnitude."
+      tier_ladder:
+        re_tune: "First response. Bump the tunable per the rollback_signal in the entry's falsifiable_prediction. Run another 14d retro. Cheap; preserves the entry."
+        re_tier: "Second response. If 2 consecutive rollbacks fail to land the entry in band, demote tier (e.g. S → A) AND lower phase_pattern_insertion frequency (e.g. 1/15 → 1/30). Documents that the design is borderline; keeps the option open."
+        sunset: "Third response. If 3 consecutive rollbacks fail AND the entry's data_justification signal is also no longer present in /balance/pack, the entry is empirically wrong. Remove from PHASE_PATTERNS (revert spawner.script + balance.yaml). Keep the entry in this brainstorm under a new `status: sunset` flag with an autopsy block (when_failed, why_failed, lesson_for_principal_playbook)."
+      autopsy_block_template: |
+        sunset_autopsy:
+          shipped_in_log:        <log_id>
+          sunset_in_log:         <log_id>
+          rollback_history:      [<log_id>, <log_id>, <log_id>]
+          observed_danger_index_history: [<float>, <float>, <float>]
+          falsifiable_prediction_outcome_history: [falsified_high, falsified_high, falsified_high]
+          why_failed:            "free text — what the design got wrong"
+          lesson_for_principal_playbook: |
+            Promote a rule into v1_0_solone_principal_coding_playbook.yaml
+            anti_patterns_gallery so the next strategy design can't repeat
+            the same mistake. Cite this autopsy as the case study.
+      what_does_NOT_trigger_sunset:
+        - "Single retro outside band — that's the rollback path, not sunset"
+        - "Successful entry whose danger drifts post-ship — that's a balance pass, not sunset"
+        - "User dislike of an entry's mechanic — taste is not data; require retro signal"
+        - "BRUTE retro hasn't run yet — sunset protocol is forward-looking; first ships are still in observation"
+      historical_precedent:
+        none_yet: "As of 2026-05-17, no strategy has been sunset. BRUTE is the first ship + still in 14d window. This protocol is forward-staged for the inevitable falsified-high or falsified-low outcome (per single_player_ceiling_vs_median_floor: expect 20-30% of ships to need re-tune; 5-10% to need sunset)."
+
+    data_snapshot_2026_05_02:
+      window_hours: 168
+      qualifying_deaths: 640
+      late_pct: 0.089          # matches 1.8.73 baseline 8.9%
+      early_pct: 0.564
+      mid_pct:   0.347
+      reach_mid_rate: 0.436
+      reach_late_rate: 0.089
+      p50_survival_s: 26
+      stop_signal_recommendation: "PROCEED (after discounting 1.8.95 outlier per single_player_ceiling_vs_median_floor)"
+      strategy_danger_top_5:
+        - {strategy: "Chase #0",     deaths: 297, share: 0.464, danger_index: 15.51, when_kills: early, avg_t: 19s,  status: "id 282 nerfed CHASE_RATIO_NERF 0.84->0.78; watch the 14d window"}
+        - {strategy: "S12 #12",      deaths: 114, share: 0.178, danger_index: 3.31,  when_kills: mid,   avg_t: 34s,  status: "SWIFTER-IN-EARLY-001 deferred — 71 of 114 deaths in EARLY despite turret-only spawn"}
+        - {strategy: "Predict #1",   deaths: 59,  share: 0.092, danger_index: 1.02,  when_kills: mid,   avg_t: 58s,  status: "max_score 329 = drnerd record death; HEALTHY skill-ceiling killer"}
+        - {strategy: "Quad Patrol #9", deaths: 39, share: 0.061, danger_index: 0.58, when_kills: mid,   avg_t: 67s,  status: "phase 3 dominant; 0 early deaths"}
+        - {strategy: "Flank L #2",   deaths: 28,  share: 0.044, danger_index: 0.62,  when_kills: mid,   avg_t: 45s,  status: "low signal; mid-tier"}
+      strategy_gap_analysis:
+        late_phase_killers_count: 2  # only False9 + Intercept primarily kill late; both danger < 0.20
+        unrepresented_mechanic_families:
+          telegraphed_aoe:  "no enemy that broadcasts a danger zone before activating — Schell lens of action: low planability"
+          paired_swarm:     "no enemy that hunts in a coordinated pair — single-actor patterns dominate"
+          stationary_ambush: "no enemy that becomes lethal only on player approach — all current strategies actively chase"
+          death_payload:    "no enemy that does anything when killed — death is purely score++ with no tradeoff"
+          tether_or_link:   "no two-enemy unit where killing the link or one half changes the threat shape"
+          phase_shifter:    "no enemy that toggles between dangerous/safe states predictably"
+          line_of_sight_cone: "no enemy whose threat is directional (visible cone) rather than radial"
+        # Coverage refresh 2026-05-17 (id 355): every unrepresented family
+        # above now has at least one CATALOGUED entry (most still pending
+        # ship). Family → addressing entry mapping below; see also
+        # implementation_status.progress_by_family for ship-state per entry.
+        unrepresented_family_coverage_2026_05_17:
+          telegraphed_aoe:     "BRUTE (id 13, shipped log 284) + PULSE (id 14, pending) + LASER_BEAM (id 20, pending, added log 354)"
+          paired_swarm:        "PACK (id 15, pending) — TETHER (id 18, pending) is the link-shape sibling"
+          stationary_ambush:   "SENT (id 16, pending) — gated on PULSE retro per dependency_graph"
+          death_payload:       "SPLIT (id 17, pending) — gated on PULSE retro"
+          tether_or_link:      "TETH (id 18, pending) — gated on PACK ship per dependency_graph"
+          phase_shifter:       "PHAS (id 19, pending) — gated on BRUTE + PULSE telegraphed-family precedent"
+          line_of_sight_cone:  "LASER_BEAM (id 20, pending, added log 354) — gated on PULSE retro"
+        brainstorm_taxonomy_complete_2026_05_17: |
+          Every family from unrepresented_mechanic_families above has a
+          catalogued entry. Implementation status: 1 of 8 shipped (BRUTE
+          only); 7 pending, sequenced per dependency_graph.
+          What this means for future passes:
+            - Adding a 2nd sibling to an already-represented family
+              requires HIGHER justification (cite a specific data signal
+              the existing sibling does NOT address, OR a Schell-lens
+              quadrant gap within the family).
+            - Adding a NEW family requires extending
+              unrepresented_mechanic_families list FIRST + citing the
+              data signal that makes it a meaningful gap.
+            - "We need more enemy variety" is NOT sufficient — variety
+              for its own sake risks the variety_injection_without_danger_check
+              anti-pattern (principal_playbook id 268 retro).
+          Operational shift: from PRODUCTION (catalogue more) to
+          THROUGHPUT (ship + retro the pending 7) — see velocity_target
+          (catalogue-to-completion = 7 passes per current sequencing
+          plan, ~3-4 months at one ship per 2 weeks).
+
+    design_principles_applied:
+      - "ESS: pure-function targeting resolvers (matches enemy.script convention; new strategy = one row in STRATEGY_TARGET_RESOLVERS dispatch)"
+      - "Koster (variance preserves learning): each new pattern introduces a NEW family — not a sibling of an existing one"
+      - "Schell lens of action: telegraphed threats are PLANABLE (ramp anticipation); reactive threats are TENSE (ramp focus). Mix both."
+      - "Kahneman loss aversion: telegraphed AOE patterns make the loss VISIBLE before it lands — player feels skill-attribution on dodge ('I dodged that') vs reactive deaths feeling unfair"
+      - "Fitts' Law / Game Feel (Swink): telegraph durations >= 250ms (one saccade) so the warning is readable + dodgeable"
+      - "DDD ubiquitous_language: each new strategy maps to ONE conceptual identity (Brute, Pack, Pulse, ...). No multi-mechanic strategies — split into separate IDs."
+
+    risk_class_per_pattern:
+      shotgun_surgery_warning_recap: |
+        Per principal_playbook.enemy_pattern_system.shotgun_surgery_warning,
+        adding ONE strategy touches:
+          1. main/scene/util/strategies.lua            # +1 enum row
+          2. main/scene/enemy/enemy.script             # +1 STRATEGY_TARGET_RESOLVERS row + tick branch + draw_strategy_indicator label
+          3. main/scene/arena/spawner.script           # PHASE_PATTERNS + (optional) per-strategy cap (SHADOW_CAP/QP_CAP-style)
+          4. balance.yaml                               # +1 entry for each new tunable
+          5. balance_telemetry_roadmap.yaml             # cross-reference if pattern needs new data
+          6. log_refactor_llm_claude.yaml               # entry with falsifiable prediction
+      base_risk_per_pattern: medium
+      simple_patterns_can_drop_to: low   # if no new visual/draw_line + reuses existing TARGET_RESOLVER (e.g. CHASE-derived)
+
+    # ── Decision-time protocol for the NEXT strategy (any tier) ─────────
+    # Run BEFORE writing the STRATEGY_TARGET_RESOLVERS row. The pre_ship_
+    # checklist on each pending entry runs LATER (ship day). Together they
+    # cover the full design→ship→retro arc.
+    new_strategy_design_protocol:
+      when_to_run: "BEFORE adding the strategy_id to strategies.lua. Catches a wrong-quadrant pick (variety vs lethality, per principal_playbook.two_dimensional_pattern_picks) before any code is written."
+      decision_checklist:
+        identity:
+          - "[ ] Conceptual identity: one Schell-lens word answering 'what is this enemy FOR?' (Brute = telegraphed-heavy, Pulse = rhythmic-AOE, Pack = coordinated-pair, etc). If you can't, the strategy has no identity yet — stop and redesign."
+          - "[ ] Family: pick from strategy_gap_analysis.unrepresented_mechanic_families or cite a represented family + justify why a SECOND member adds value (id 268 retro: don't be Predict-2)."
+          - "[ ] Mechanic vs identity check: identity is ONE noun; mechanic should serve that noun. If the mechanic does 2+ things (e.g. 'splits on death AND tethers AND windups'), split into separate strategy IDs per red_lines.no-multi-mechanic-strategies."
+        danger_band:
+          - "[ ] Quadrant declaration: state which 2x2 quadrant per principal_playbook.two_dimensional_pattern_picks BEFORE picking parameters: (a) Variety + low-danger (default); (b) Lethality + high-danger (one strategy with danger>5 + deficit cited). Reject (c) Variety + high-danger (stealth difficulty bump anti-pattern, id 268)."
+          - "[ ] Danger target: cite a danger_index range [low, high]. Default S-tier range [0.5, 1.5]; S+ telegraphed family [2.0, 4.0]; never silently fill the >5 band (Chase's 15.5 is the ceiling)."
+          - "[ ] Coupled tunables to watch: list TACKLE_RANGE / PHASE_SPEED / TURRET_PROXIMITY_RANGE / ICE_SLOW_FACTOR ties (per existing entries' coupled_tunables_to_watch). If you don't know a tie, that's a gap — list it as 'investigate before ship'."
+        phase_fit:
+          - "[ ] Phase placement: HARD or HARDEST? Cite phase_identity_validator: what does THIS phase already feel like (variety/lethality/density)? Does the new strategy ADD to that feeling or DILUTE it?"
+          - "[ ] Insertion shape: append to existing PHASE_PATTERNS cycle, or replace a duplicate, or earn a per-strategy cap? Document which AND why."
+          - "[ ] EASY ban: confirm the strategy is NOT proposed for PHASE_PATTERNS[0]. The red_line is absolute (per principal_playbook + balance_llm_teaching.red_lines)."
+        telemetry_blockers:
+          - "[ ] Cite required telemetry per telemetry_blockers_per_entry. If any required item is pending, ship telemetry FIRST + observe a 14d window BEFORE shipping the strategy (per BRUTE's chain: TEL-001 shipped in 283 → BRUTE shipped 284)."
+          - "[ ] Cite nice-to-have telemetry that would tune this strategy faster. List as deferred-followup."
+        falsifiable_prediction:
+          - "[ ] Predict danger_index range AFTER 14d / 1000 fresh deaths"
+          - "[ ] Predict by-phase distribution shift (e.g. 'late_pct drops from 56.4% toward 50-55%')"
+          - "[ ] Rollback signal: SPECIFIC observed value that triggers revert. Per single_player_ceiling_vs_median_floor — discount n<30 outliers before deciding to roll back."
+        dev_test_key:
+          - "[ ] grep KEY_TO_STRATEGY in spawner.script — confirm proposed letter is free (per id 333 collision_audit_protocol)"
+          - "[ ] grep KEY_TO_POWERUP in spawner.script — confirm proposed letter NOT claimed by a powerup ship that happened between the brainstorm row's draft date and today"
+          - "[ ] If colliding: pick a different free letter from next_free_letters OR use a punctuation key with rationale recorded"
+      fail_action: "Any 'no' answer or unresolved checklist row blocks the design. Iterate. Per principal_playbook.same_day_correction_tempo: shipping a wrong-quadrant pick costs 14d of bad data + a rollback pass; rethinking the design costs minutes."
+      success_action: "Write the strategy_id + STRATEGY_TARGET_RESOLVERS row. Run the entry's per_ship_checklist (PULSE has a 7-item example) on ship day. After shipping, populate the entry's brute_14d_retro-style placeholder so the next pass closes the falsifiable_prediction loop."
+
+  # ═════════════════════════════════════════════════════════════════════
+  # 0. IMPLEMENTATION STATUS — progress dashboard
+  # Snapshot of where we are. Update when a pattern ships
+  # (status: pending -> shipped, increment counters, set most_recent_shipped).
+  # ═════════════════════════════════════════════════════════════════════
+  implementation_status:
+    snapshot_date: "2026-05-17"
+    snapshot_log_id: 353  # most recent log entry reflected here (dodge_count telemetry + 3rd leaderboard sort)
+
+    totals:
+      catalogued:    8   # 3 S+ + 5 S (+1 for 8_laser_beam, id 354 add)
+      shipped:       1   # BRUTE shipped log id 284
+      pending:       7
+      blocked:       6   # SENTINEL + PHASE_SHIFTER + LASER_BEAM unblocked by BRUTE; PULSE still next-up
+      ready_to_ship: 1   # PULSE (id 14) — independent of BRUTE settle
+
+    progress_by_tier:
+      tier_s_plus: { catalogued: 3, shipped: 1, pending: 2, pct_complete: 33.3, next_up: 2_pulse_charger }
+      tier_s:      { catalogued: 5, shipped: 0, pending: 5, pct_complete: 0.0,  next_up: 4_sentinel }
+
+    progress_by_family:
+      telegraphed_aoe:           { catalogued: 3, shipped: 1, entries: [1_telegraphed_brute, 2_pulse_charger, 8_laser_beam], note: "BRUTE shipped log 284; PULSE pending; LASER_BEAM pending (added id 354)" }
+      paired_swarm:              { catalogued: 2, shipped: 0, entries: [3_pack_hunter_pair, 6_tether_pair] }
+      stationary_ambush:         { catalogued: 1, shipped: 0, entries: [4_sentinel] }
+      death_payload:             { catalogued: 1, shipped: 0, entries: [5_splitter] }
+      phase_shifter:             { catalogued: 1, shipped: 0, entries: [7_phase_shifter] }
+
+    most_recent_shipped:
+      entry_key:    1_telegraphed_brute
+      strategy_id:  13
+      landed_in_log: 284
+      date:         "2026-05-02"
+      version:      "1.8.105"
+      now_unblocks: [4_sentinel, 7_phase_shifter, 2_pulse_charger]
+      retro_14d:
+        # PLACEHOLDER — fill in on or after 2026-05-16 (14d post-ship).
+        # MUST be filled BEFORE shipping PULSE (per 2_pulse_charger.pre_ship_checklist
+        # item 1). Empty values mean "data window hasn't closed yet"; non-null
+        # values are required to gate the next telegraphed-family ship.
+        scheduled_date: "2026-05-16"
+        actual_filled_date: null
+        observed_danger_index: null            # target was [2.0, 4.0]
+        observed_p50_survival_s: null          # target was 30-34 (was 26 pre-ship)
+        observed_early_pct: null               # target was 0.50-0.55 (was 0.564 pre-ship)
+        observed_brute_share_mid: null         # target was 8-15% of mid-phase deaths
+        falsifiable_prediction_outcome: null   # one of: confirmed | falsified_high | falsified_low | inconclusive_low_n
+        rollback_executed: null                # null | "tunable: from→to, log id"
+        notes_for_next_strategy: null          # lessons that inform PULSE / SENT / future ships
+        # When filling: copy the data from /balance/enemies (BRUTE row) +
+        # /balance/pack stop_signals. Cite the log id of the retro pass.
+        # If any "observed_*" lands outside the target range, follow
+        # 1_telegraphed_brute.falsifiable_prediction.rollback_signal BEFORE
+        # shipping the next strategy.
+      artifacts:
+        strategies_lua:    "BRUTE = 13"
+        enemy_script:      "STRATEGY_BRUTE constants + tick_brute state machine + draw_brute_cone telegraph + STRATEGY_TARGET_RESOLVERS[13] + STRATEGY_LABELS[13]=BR + STRATEGY_MARK_RENDERERS[13] + on_config_enemy disables tackle for BRUTE + scale 1.4x"
+        spawner_script:    "STRATEGY_BRUTE + BRUTE_CAP=2 + brute_count tracking in create_enemy/on_enemy_died/apply_resettable_state + next_phase_strategy filter + PHASE_PATTERNS[2] appends 13 + KEY_TO_STRATEGY[hash('key_n')]=BRUTE"
+        input_binding:     "KEY_N -> action 'key_n'"
+        balance_yaml:      "BRUTE_WINDUP_S, BRUTE_LUNGE_RANGE_PX, BRUTE_LUNGE_SPEED_PX_S, BRUTE_LUNGE_DURATION_S, BRUTE_RECOVERY_S, BRUTE_STALK_SPEED_MULT, BRUTE_CAP — 7 new entries"
+
+    next_recommended:
+      primary:
+        entry_key: 2_pulse_charger
+        strategy_id: 14
+        rationale: "BRUTE shipped (log 284); per conviction_budget observe 14d before stacking another telegraphed pattern. PULSE unblocked. ENEMY-TEL-002 (heat_at_death) shipped in log 317 — PULSE's nice-to-have telemetry now satisfied. No remaining hard blocker; awaiting BRUTE 14d window close (~2026-05-16)."
+        prerequisite: "Wait 14d / 1000 fresh deaths post-BRUTE to verify falsifiable_prediction (BRUTE danger 2-4, p50 26->30-34s)."
+      secondary:
+        entry_key: 4_sentinel
+        strategy_id: 16
+        rationale: "Now unblocked by BRUTE. Tier S, lighter implementation than PULSE (no novel collision/visual fx). ENEMY-TEL-001 satisfied (log 283); ENEMY-TEL-007 still nice-to-have."
+
+    blocked:
+      - entry_key: 5_splitter
+        blocked_by: 2_pulse_charger
+        reason: "Both add late-mid mechanics; sequence so each can be measured cleanly"
+      - entry_key: 6_tether_pair
+        blocked_by: 3_pack_hunter_pair
+        reason: "Paired-family — PACK ships first; TETHER also requires ENEMY-TEL-005 (distance_to_killing_enemy)"
+      - entry_key: 3_pack_hunter_pair
+        blocked_by: 2_pulse_charger
+        reason: "Conviction-budget — sequence S+ trio one at a time"
+      - entry_key: 8_laser_beam
+        blocked_by: 2_pulse_charger
+        reason: "Telegraphed-family linear sibling of PULSE. Ship after PULSE 14d retro completes so the rhythmic-AOE family signal stays clean (don't co-ship two telegraphed_aoe members in same window)."
+
+    ready_to_ship_now_unblocked:
+      - 2_pulse_charger      # was blocked by BRUTE (now shipped); only conviction-budget 14d wait remains
+      - 4_sentinel           # unblocked by BRUTE (telegraphed family precedent set)
+      - 7_phase_shifter      # unblocked by BRUTE (one telegraphed family member shipped); PULSE not strictly required for PHAS
+
+    telemetry_blockers_per_entry:
+      # Shipped telemetry as of 2026-05-08: TEL-001 (kill_kind, log 283), TEL-002 (heat_at_death, log 317).
+      # Pending: TEL-003, TEL-005, TEL-006, TEL-007.
+      1_telegraphed_brute:    { required: ENEMY-TEL-001 (shipped log 283), nice_to_have: ENEMY-TEL-006 }
+      2_pulse_charger:        { required: none, nice_to_have: [ENEMY-TEL-001 (shipped), ENEMY-TEL-005] }
+      3_pack_hunter_pair:     { required: none, nice_to_have: ENEMY-TEL-003 }
+      4_sentinel:             { required: ENEMY-TEL-001 (shipped log 283), nice_to_have: ENEMY-TEL-007 }
+      5_splitter:             { required: none, nice_to_have: ENEMY-TEL-003 }
+      6_tether_pair:          { required: ENEMY-TEL-005, nice_to_have: none }
+      7_phase_shifter:        { required: ENEMY-TEL-001 (shipped log 283), nice_to_have: none }
+      8_laser_beam:           { required: ENEMY-TEL-001 (shipped log 283; needs kill_kind enum extension for 'laser_beam' value at ship time), nice_to_have: ENEMY-TEL-005 (distance_to_killing_enemy to verify beam-distance perpendicular kill), shipped_2026_05_17: "dodge_count (scoreboard.dodges, id 353) covers the windup-cancel dodge signal via new kind='laser_beam_dodged' branch" }
+
+    shipped_log:
+      # Append a row when the next pattern ships.
+      # Format: { entry_key, strategy_id, landed_in_log, date, danger_observed_after_14d }
+      # Template (commented; uncomment + populate on first non-BRUTE ship):
+      # 2_pulse_charger:
+      #   strategy_id: 14
+      #   landed_in_log: <log_id>            # e.g. 360
+      #   date: "<YYYY-MM-DD>"
+      #   shipped_version: "<x.y.z>"          # from version.lua at ship time
+      #   danger_observed_after_14d: <float>  # populate from /balance/enemies after 14d, see retro_14d
+      #   falsifiable_prediction_outcome: <confirmed|falsified_high|falsified_low|inconclusive_low_n>
+      # BRUTE is already populated under most_recent_shipped.retro_14d (placeholder
+      # awaiting 2026-05-16 retro pass) — when retro completes, COPY here as a
+      # historical row + clear most_recent_shipped so the next ship can claim that slot.
+
+    # Added 2026-05-17 (id 355). Pre-staged retro_14d slot index for the 7
+    # pending entries. Each slot starts null; when the entry ships, the
+    # ship-day operator (a) populates the entry's per-entry retro_14d
+    # block (mirroring 1_telegraphed_brute.retro_14d at line ~163) using
+    # the prediction_outcome_tracker_template field shape and (b) flips
+    # the status here from "scheduled" to "filled". Centralizing here
+    # avoids 7× duplicated null templates on each entry while still
+    # making the retro queue visible at a glance.
+    pending_retro_slots:
+      protocol: "On ship of entry X: (1) add a retro_14d block to X mirroring 1_telegraphed_brute.retro_14d; (2) update X's status: pending -> shipped; (3) flip this slot from 'scheduled' to 'filled_id_<log_id>'; (4) advance sequencing.do_in_this_order"
+      slots:
+        2_pulse_charger:        { status: scheduled, scheduled_after: "BRUTE retro confirmed", filled_log_id: null }
+        3_pack_hunter_pair:     { status: scheduled, scheduled_after: "PULSE ships + 14d retro completes", filled_log_id: null }
+        4_sentinel:             { status: scheduled, scheduled_after: "BRUTE retro confirmed (already unblocked by BRUTE ship; can run parallel to PULSE 14d wait)", filled_log_id: null }
+        5_splitter:             { status: scheduled, scheduled_after: "PULSE ships + 14d retro completes", filled_log_id: null }
+        6_tether_pair:          { status: scheduled, scheduled_after: "PACK ships + 14d retro completes (paired-family precedent set)", filled_log_id: null }
+        7_phase_shifter:        { status: scheduled, scheduled_after: "BRUTE + PULSE telegraphed-family precedent both shipped + retro'd", filled_log_id: null }
+        8_laser_beam:           { status: scheduled, scheduled_after: "PULSE ships + 14d retro completes (telegraphed_aoe sibling, sequence cleanly)", filled_log_id: null }
+      counts:
+        scheduled: 7
+        filled:    0
+      cross_reference: "prediction_outcome_tracker_template (below) defines the field shape each filled slot must include; anti_pattern_block defines the do-not-skip rules."
+
+    # Generalized retro template — every shipped strategy gets one of these
+    # 14 days post-ship. BRUTE has the first one (see most_recent_shipped.
+    # retro_14d above); the remaining 6 catalogued strategies will use this
+    # template when they ship. Mirrors the falsifiable_prediction_discipline
+    # mandate from principal_playbook — without filling this in, the team
+    # can't tell if the move worked.
+    prediction_outcome_tracker_template:
+      when_to_fill: "On ship_date + 14 days. NEVER before (data window too narrow). REQUIRED before shipping the NEXT strategy in sequencing.do_in_this_order."
+      fields:
+        scheduled_date:                  "ship_date + 14d (calendar)"
+        actual_filled_date:              "the day you actually pulled /balance/pack and wrote down the numbers"
+        observed_danger_index:           "single float — from /balance/enemies row for this strategy_id"
+        observed_p50_survival_s:         "global p50 from /balance/pack stop_signals (compare against pre-ship baseline cited in the entry's data_justification)"
+        observed_phase_share_shift:      "before vs after by_phase distribution (early_pct / mid_pct / late_pct)"
+        observed_strategy_share_in_target_phase: "fraction of phase deaths this strategy caused"
+        falsifiable_prediction_outcome:
+          one_of: ["confirmed", "falsified_high", "falsified_low", "inconclusive_low_n"]
+          definitions:
+            confirmed:           "all targets in the entry's falsifiable_prediction.success_criteria landed in range"
+            falsified_high:      "danger_index above predicted upper bound — execute the entry's rollback_signal.too_punishing path"
+            falsified_low:       "danger_index below predicted lower bound — execute the entry's rollback_signal.ignorable path"
+            inconclusive_low_n:  "fewer than 1000 fresh deaths OR n<30 per by_version row; observe another 14d before deciding"
+        rollback_executed:                "null OR 'tunable_name: from→to, log_id N+1'"
+        notes_for_next_strategy:          "free-text lessons that update the NEXT entry's design or pre_ship_checklist"
+        notes_for_principal_playbook:     "free-text lessons that update LLM_BRAIN/v1_0_solone_principal_coding_playbook.yaml directly (per playbook_as_deliverable.operationalize — promote rules to the playbook BEFORE closing the retro)"
+      who_should_run: "Whoever ships the NEXT strategy. Pulling /balance/pack is a 1-call cost; filling this template is the gate that lets the next ship proceed."
+      anti_pattern_block:
+        - "DO NOT skip the retro because 'the strategy feels fine in play'. Anecdote isn't data."
+        - "DO NOT ship the next strategy with a falsifiable_prediction_outcome=null on the previous one. The whole point is the chain."
+        - "DO NOT mark inconclusive_low_n as confirmed just to unblock a ship. Wait for the next 14d window or pull a wider window query."
+
+    velocity_target:
+      rule: "1 pattern per balance pass, observe 14d / 1000 fresh deaths, then ship next. Catalogue-to-completion = 8 passes (~4-5 months at one ship per 2 weeks) AFTER 8_laser_beam added id 354."
+      closure_definition: "Pattern is 'shipped' only when: code lands AND PHASE_PATTERNS updated AND balance.yaml entries appended AND telemetry visible in /balance/enemies AND post_change_audit ran clean AND one balance pass has actually USED the new strategy_id in a tuning decision."
+      # Refreshed 2026-05-17 (id 355). Reflects the brainstorm_taxonomy_complete
+      # state — focus shifts from production (catalogue more) to throughput
+      # (ship + retro the existing 7 pending entries).
+      mode_post_taxonomy_complete: |
+        Phase: THROUGHPUT (was PRODUCTION pre-2026-05-17).
+        Operational rules:
+          - Catalogue additions need explicit gap citation per
+            brainstorm_taxonomy_complete_2026_05_17.what_this_means_for_future_passes.
+          - Each pending entry has a ready_to_ship_at gate + pre_ship_checklist
+            + retro_14d slot (in pending_retro_slots) — these are now load-
+            bearing for ship cadence.
+          - Velocity bottleneck is no longer catalogue work; it's BRUTE + PULSE
+            + PACK 14d-retro chains. Parallelism allowed for unblocked tier-S
+            entries (SENT, LASER_BEAM, PHAS) that don't share family with the
+            in-flight S+ retros — but never two telegraphed_aoe members in
+            same 14d window.
+      sequencing_post_taxonomy_complete: |
+        1. BRUTE retro (~2026-05-16, in flight) — fill retro_14d block
+        2. PULSE ship + 14d retro (~2026-06-01)
+        3. PACK ship + 14d retro (~2026-06-15)
+        4. SENT ship + 14d retro (~2026-06-29) [parallelizable with #3]
+        5. SPLIT ship + 14d retro (~2026-07-13)
+        6. TETH ship + 14d retro (~2026-07-27)
+        7. PHAS ship + 14d retro (~2026-08-10)
+        8. LASER_BEAM ship + 14d retro (~2026-08-24)
+        Catalogue is fully shipped + retro'd by end of August 2026 if
+        cadence holds. Beyond that point, future additions require
+        either (a) a new unrepresented_mechanic_family (data-justified) or
+        (b) a sibling within an existing family (Schell-quadrant-justified).
+
+  # ═════════════════════════════════════════════════════════════════════
+  # TIER S+ — ship-next-pass; closes a known data gap with high leverage
+  # ═════════════════════════════════════════════════════════════════════
+
+  tier_s_plus:
+
+    # ─────────────────────────────────────────────────────────────────
+    1_telegraphed_brute:
+      label: "BRUTE"
+      strategy_id_proposed: 13
+      tier: "S+"
+      status: shipped
+      shipped_in_log: 284
+      shipped_date: "2026-05-02"
+      shipped_version: "1.8.105"
+      family: "telegraphed_aoe"
+      dev_test_key_actual: { key: key_n, mnemonic: "N for iNcoming heavy lunge", status: wired, notes: "KEY_TO_STRATEGY[hash('key_n')]=STRATEGY_BRUTE in spawner.script + key_trigger KEY_N in input/game.input_binding" }
+      one_liner: >
+        Slow chaser with a 1.0s wind-up animation before a wide-arc lunge
+        that's roughly 2x TACKLE_RANGE. The wind-up is a visible expanding
+        red cone the player can read and dodge.
+
+      player_feeling: >
+        Heavy footsteps you can hear coming. The first time you eat a
+        Brute lunge it feels unfair; the second time you watch for the
+        cone and side-step. Skill-attribution on every dodge — 'I read
+        that one' — opposite of Chase tackles which feel reactive.
+
+      mechanic:
+        movement: "CHASE-derived but at 0.5 * normal speed (slow stalker)"
+        wind_up:
+          duration_s: 1.0
+          telegraph: "expanding red half-circle cone in aim direction; outline pulses 4x in 1s"
+          cancel_on: "player exits cone (Brute resets to stalk)"
+        lunge:
+          range_px: 200       # 2x TACKLE_RANGE (current 100)
+          speed_px_s: 520     # slightly above Swink saccade ceiling (~600)
+          duration_s: 0.35
+        post_lunge: "0.8s recovery (sluggish; player can shoot/punish) before resuming stalk"
+        cap_per_screen: 2     # per-strategy cap pattern (matches SHADOW_CAP=4, QP_CAP=6)
+
+      data_justification:
+        signal: "early_pct=56.4% but only 1 of 12 strategies (Chase) accounts for 46.4% of those deaths. The early phase is currently a one-trick wall — players who die early die to the SAME mechanic. Telegraphed Brute introduces a SECOND early/mid mechanic with a learnable rhythm — diversifies what early/mid death FEELS LIKE."
+        targeted_danger_index_range: "[2.0, 4.0]"
+        why_that_range: "Aim for similar danger to S12 (3.31) — meaningful but not Chase-tier overwhelming. Unlike S12 (which is a turret-only enemy mis-spawning early), Brute is intentional onboarding-bridge between Chase and mid-phase complexity."
+        addresses_strategy_gap: "telegraphed_aoe (none currently); fills the 'planable threat' Schell-lens slot"
+
+      when_kills_target: "early-late + mid (avg_survival 25-40s)"
+      phase_pattern_insertion:
+        proposed_for_HARD_PATTERN: "[9, 4, 6, 9, 1, 5, 7, 9, 2, 3, 8, 10, 3, 8, 13]"  # append 1 BRUTE per cycle
+        rationale: "1 of 15 = ~6.7% spawn share. With cap_per_screen=2 and HARD-phase spawn 1.6s, Brute appears every ~24s — enough to teach the dodge without overwhelming"
+        do_NOT_put_in_phase_0_easy: "Per red_lines: complex strategies in EASY break onboarding. Brute is mid-phase intro to telegraphed family."
+
+      tunables_proposed:
+        - {name: BRUTE_WINDUP_S,         range: [0.5, 2.0], typical: 1.0, file: enemy.script, notes: "shorter = unfair; longer = ignorable"}
+        - {name: BRUTE_LUNGE_RANGE_PX,   range: [120, 280], typical: 200, file: enemy.script, notes: "must exceed TACKLE_RANGE to differentiate identity"}
+        - {name: BRUTE_LUNGE_SPEED_PX_S, range: [400, 600], typical: 520, file: enemy.script, notes: "stays under Swink saccade 600 ceiling"}
+        - {name: BRUTE_RECOVERY_S,       range: [0.5, 1.5], typical: 0.8, file: enemy.script, notes: "punishment window — too short = no skill expression"}
+        - {name: BRUTE_STALK_SPEED_MULT, range: [0.4, 0.8], typical: 0.5, file: enemy.script, notes: "fraction of normal CHASE speed"}
+        - {name: BRUTE_CAP,              range: [1, 4],     typical: 2,   file: spawner.script, notes: "per-screen cap matching SHADOW_CAP pattern"}
+
+      coupled_tunables_to_watch:
+        - "TACKLE_RANGE — Brute lunge range MUST exceed it to differentiate (currently 100; brute 200 = 2x)"
+        - "PHASE_SPEED[2].mult — at 1.15x, Brute stalk = 0.5 * 1.15 * ENEMY_SPEED_MAX ≈ ~89 px/s; readable as 'slow heavy'"
+        - "TURRET_PROXIMITY_RANGE 250 — Brute must be slowable by turret like other strategies"
+
+      code_impact:
+        files:
+          - "main/scene/util/strategies.lua: +BRUTE = 13"
+          - "main/scene/enemy/enemy.script: +STRATEGY_TARGET_RESOLVERS[13] (CHASE-derived target) + BRUTE state machine (windup/lunge/recovery) + draw_strategy_indicator '[BR]' + brute_windup_timer/brute_recovery_timer state fields"
+          - "main/scene/arena/spawner.script: +BRUTE_CAP enforcement in create_enemy + PHASE_PATTERNS[2] update"
+          - "balance.yaml: 6 new entries (one per tunable)"
+        risk_class: medium
+        loc_estimate: "~80-120 LOC across 3 source files"
+
+      ux_design:
+        visual_identity: "thicker sprite stroke (3px instead of 2); slow strobe animation during stalk; cone telegraph drawn via draw_line (matches existing visual-fx pattern)"
+        cone_color: "vmath.vector4(1.0, 0.15, 0.10, 0.55) — same red as shield_hit_flash for cohesive 'danger' channel"
+        audio: "low rumble during stalk (if SFX added in future); deeper-pitched 'thump' on lunge commit"
+        accessibility: "cone outline is solid + pulsing — readable for color-blind players who can't rely on red alone"
+
+      falsifiable_prediction:
+        window: "14d / 1000 fresh deaths post-ship"
+        success_criteria:
+          - "BRUTE achieves danger_index in [2.0, 4.0] range"
+          - "early_pct drops from 0.564 toward 0.50-0.55 (mid-phase variety = more deaths land in mid, not early)"
+          - "deaths_by_strategy distribution: BRUTE pulls 8-15% of mid-phase deaths"
+          - "p50 survival rises from 26s toward 30-34s (added planable threat = more skill expression = longer runs)"
+        rollback_signal:
+          - "BRUTE danger_index >5 (too punishing; lower BRUTE_LUNGE_SPEED_PX_S to 460)"
+          - "BRUTE danger_index <1 (ignorable; raise BRUTE_LUNGE_RANGE_PX to 240 or BRUTE_CAP to 3)"
+          - "early_pct rises (BRUTE leaking into early-phase deaths despite HARD-only placement; check phase_pattern wiring)"
+        # Added 2026-05-16: dodge_count plumbing now instruments the BRUTE
+        # windup-cancel branch at enemy.script:870-873 (msg.post
+        # dodge_registered kind="brute_windup_cancelled"). Telegraph
+        # effectiveness now has a 3rd signal independent of survival/deaths.
+        dodge_telemetry_note: |
+          BRUTE_WINDUP_CANCELLED per run should rise into a non-zero
+          distribution after the dodge_count ship. Target after 14d
+          / 1000 fresh deaths surviving > 30s:
+            - p50 brute_windup_cancelled per HARD-reached run ≥ 1 (BRUTE
+              telegraph is dodge-able when read)
+            - flat zeros across the distribution = telegraph too short OR
+              cone radius too wide; before tuning either, check that the
+              dodge_registered branch actually fires (sqlite3 db.sqlite
+              "SELECT MAX(dodges) FROM scoreboard" should be non-zero
+              within 24h of ship if BRUTE is reaching players)
+          This compounds with ENEMY-TEL-006 (enemy_age_at_kill, nice-to-have
+          above): if age_at_kill clusters in the lunge phase but dodges are
+          high, the windup is doing its job and the lunge is the lethal
+          part — separate tune.
+
+      depends_on_telemetry:
+        required_pre_ship: "ENEMY-TEL-001 (kill_kind = tackle | touch | brute_lunge) — without this, BRUTE deaths are indistinguishable from tackle deaths in /balance/enemies"
+        nice_to_have: "ENEMY-TEL-006 (enemy_age_at_kill) — would let us distinguish 'killed during windup' vs 'killed during lunge' for telegraph-effectiveness tuning"
+        shipped_2026_05_16: "dodge_count (scoreboard.dodges column) instruments BRUTE_WINDUP_CANCELLED — covers the 'did the telegraph WORK?' question via tackle_escaped + brute_windup_cancelled tally per run. See dodge_telemetry_note above."
+
+    # ─────────────────────────────────────────────────────────────────
+    2_pulse_charger:
+      label: "PULSE"
+      strategy_id_proposed: 14
+      tier: "S+"
+      status: pending
+      ready_to_ship_at: "~2026-05-16 (BRUTE 14d observation window closes; PULSE has no remaining hard blocker)"
+      pre_ship_checklist:
+        # Added 2026-05-08 (id 334) so the next pass can ship cleanly without
+        # re-deriving each prerequisite. Run top-to-bottom on ship day.
+        - "[ ] Fetch fresh /balance/pack — verify BRUTE danger_index landed in [2.0, 4.0] target range; if outside, ship rollback FIRST per BRUTE.falsifiable_prediction.rollback_signal"
+        - "[ ] Run scripts/check_balance_sync.sh + check_require_form.sh + check_pcall.sh — all must exit 0 before adding new tunables"
+        - "[ ] grep KEY_TO_STRATEGY in spawner.script for 'key_d' collision (per enemy_brainstorm.collision_audit_protocol added 2026-05-08). If collision found, retarget per powerup_brainstorm.coordination_with_enemy_brainstorm punctuation-key list"
+        - "[ ] grep KEY_TO_POWERUP in spawner.script for 'key_d' collision (powerup brainstorm sibling check)"
+        - "[ ] Add key_trigger { input: KEY_D action: 'key_d' } to input/game.input_binding"
+        - "[ ] Confirm ENEMY-TEL-001 kill_kind values for PULSE deaths are distinguishable from tackle (kill_kind = 'pulse_ring' constant TBD)"
+        - "[ ] visual_fx.lua needs a NEW expanding-ring fx primitive (similar to expiry_ring but driven from outside, not player-relative). Ship the primitive FIRST as its own commit so it can be reviewed independently"
+      family: "telegraphed_aoe + radial"
+      dev_test_key_suggested: { key: key_d, mnemonic: "D for Detonate", status: not_yet_wired, notes: "Add to KEY_TO_STRATEGY in spawner.script + key_trigger block in game.input_binding when shipping. CONFIRM no powerup_brainstorm sibling has claimed key_d via punctuation-key fallback before adding." }
+      one_liner: >
+        Stationary or slow-drifting enemy that pulses an expanding lethal
+        ring every 2.0s. Player can stand close (safe in the eye of the
+        storm) but must clear the radius before the ring detonates.
+
+      player_feeling: >
+        Forces player to commit to either close-range engagement OR fast
+        movement — opposite of Chase which forces constant movement away.
+        Adds rhythmic counter-tempo: the world has a heartbeat the
+        player must time around.
+
+      mechanic:
+        movement: "drifts at 0.3 * ENEMY_SPEED_MIN (slow, almost stationary)"
+        pulse:
+          interval_s: 2.0
+          telegraph_duration_s: 0.4   # ring outline visible expanding for last 0.4s before detonation
+          radius_px: 140              # same as TURRET_PROXIMITY_RANGE / 1.8
+          lethal_window_s: 0.15       # the kill flash; tight so player can react
+        eye_safe_zone_radius_px: 30  # standing within 30px of center is safe
+        cap_per_screen: 1            # only ONE pulse on screen at a time — too many = unreadable rhythm
+        despawn_after_pulses: 4      # 4 pulses = 8s lifetime; intentional 'breath' enemy
+
+      data_justification:
+        signal: "kill_trajectory window 90-95s shows mean_kills 5.67 (rebound after the 80-90s plateau dip 3.91-3.92). Late-mid is currently EVENT-FREE — the spike is just the HARDEST_PATTERN cycling fresh strategies. PULSE introduces a periodic ON-PURPOSE dip: when a pulse is mid-windup, the player MUST stop killing and reposition. Skill check: convert mid-late-phase 'dodge mass' into 'time-the-pulse' rhythm."
+        targeted_danger_index_range: "[0.5, 1.5]"
+        why_that_range: "Pulse is supposed to be SURVIVABLE (low deaths) but BEHAVIOR-SHAPING (high movement-pressure). Closer to QP/Shadow danger (0.25-0.58) than to Chase. Players who DON'T adapt will hit the ring; players who DO will feel masterful."
+        addresses_strategy_gap: "telegraphed_aoe + radial (none currently); also addresses 'late-phase events' gap"
+
+      when_kills_target: "mid + late (avg_survival 60-80s)"
+      phase_pattern_insertion:
+        proposed_for_HARDEST_PATTERN: "[9, 6, 7, 9, 3, 10, 8, 9, 1, 6, 7, 10, 9, 8, 14]"  # append 1 PULSE per cycle
+        rationale: "1 of 15 = 6.7% in HARDEST. With cap=1 and spawn 1.2s, pulse appears ~once per 18s rhythm. Pulse interval 2.0s = 4 pulses per spawn lifetime = 9 dodge opportunities per pulse-instance"
+        do_NOT_put_in_phase_2_HARD: "Players need mid-phase to feel like positional flow; introducing rhythmic AOE in HARD overcomplicates. HARDEST is the right phase for 'late-game has its own flavor'"
+
+      tunables_proposed:
+        - {name: PULSE_INTERVAL_S,        range: [1.0, 4.0],   typical: 2.0,  file: enemy.script}
+        - {name: PULSE_RADIUS_PX,         range: [80, 220],    typical: 140,  file: enemy.script, notes: "should NOT exceed TURRET_PROXIMITY_RANGE 250 — turret must be able to shut a Pulse down"}
+        - {name: PULSE_TELEGRAPH_S,       range: [0.25, 0.8],  typical: 0.4,  file: enemy.script, notes: "below 0.25s = unreadable per Swink"}
+        - {name: PULSE_LETHAL_WINDOW_S,   range: [0.10, 0.30], typical: 0.15, file: enemy.script}
+        - {name: PULSE_DRIFT_SPEED_MULT,  range: [0.2, 0.5],   typical: 0.3,  file: enemy.script}
+        - {name: PULSE_DESPAWN_AFTER,     range: [3, 6],       typical: 4,    file: enemy.script, notes: "lifetime in pulses; 4 = 8s @ 2.0s interval"}
+        - {name: PULSE_CAP,               range: [1, 2],       typical: 1,    file: spawner.script}
+
+      coupled_tunables_to_watch:
+        - "TURRET_PROXIMITY_RANGE 250 — turret slow MUST cover pulse range, otherwise turret-on-pulse = forced-trade death"
+        - "ICE_SLOW_FACTOR — does ice slow the pulse interval too? Decision: YES (consistency); update tick_pulse to multiply interval by current slow factor"
+        - "BERSERKER invincibility window must absorb pulse — confirm in absorb_states.lua"
+
+      code_impact:
+        files:
+          - "main/scene/util/strategies.lua: +PULSE = 14"
+          - "main/scene/enemy/enemy.script: +STRATEGY_TARGET_RESOLVERS[14] (drift target = current_pos + small_random) + PULSE state machine (idle/telegraph/detonate/recover) + pulse_timer state field + draw_strategy_indicator '[PU]'"
+          - "main/scene/arena/spawner.script: +PULSE_CAP + enemy_pulse_check tick (for 'is player in lethal radius during the 0.15s window' decision; mirrors turret_shield_handler.on_pulse pattern) + PHASE_PATTERNS[3] update"
+          - "main/scene/util/visual_fx.lua: NEW expanding-ring fx (similar to expiry_ring_handler shape)"
+          - "balance.yaml: 7 new entries"
+        risk_class: medium-high   # new visual fx + new collision pattern (ring vs point)
+        loc_estimate: "~140-180 LOC; pulse-vs-player collision is the novel piece"
+
+      ux_design:
+        visual_identity: "central enemy is a glowing orb (distinct from sprite-based enemies); ring is concentric circles drawn via draw_line, getting thicker and brighter as detonation approaches"
+        ring_color: "vmath.vector4(1.0, 0.55, 0.10, alpha) — orange (matches expiry_ring identity); alpha goes 0.3 -> 1.0 over telegraph window"
+        audio: "rising pitch during telegraph; sharp 'pop' at detonation; harmonic resolution if dodge succeeds (skill-affirmation chord)"
+        readability_at_50cm_per_DESIGN_BRIEF_10: "ring at full radius = 280px diameter on 640px screen — clearly visible peripherally"
+
+      falsifiable_prediction:
+        window: "14d / 1000 fresh deaths post-ship"
+        success_criteria:
+          - "PULSE achieves danger_index in [0.5, 1.5] — survivable"
+          - "kill_trajectory window 80-90s plateau dip narrows (mean_kills moves from 3.91 toward 4.3+)"
+          - "late_pct stays in [0.07, 0.10] (PULSE doesn't crash late-game retention)"
+          - "PULSE deaths concentrated in 'killed by ring' kill_kind (when ENEMY-TEL-001 ships)"
+        rollback_signal:
+          - "PULSE danger_index >2 (too lethal; raise telegraph from 0.4 to 0.6 OR shrink radius from 140 to 110)"
+          - "PULSE danger_index <0.2 (ignorable; raise PULSE_CAP to 2 OR shrink eye-safe from 30 to 20)"
+          - "late_pct drops below 0.06 (PULSE cleared all late-game players; revert)"
+
+      depends_on_telemetry:
+        required_pre_ship: "Nothing strictly blocking, but ENEMY-TEL-001 (kill_kind) is HIGHLY recommended to differentiate pulse-deaths from tackle-deaths in /balance/enemies"
+        nice_to_have: "ENEMY-TEL-005 (distance_to_killing_enemy) — distance ≈ PULSE_RADIUS_PX would corroborate kill came from ring vs touch"
+
+      # Compliance audit added 2026-05-17 (id 356); compact form: 10 principles
+      # from design_principles_applied; ESS/ddd/cap/easy_phase_red_line/predictable_
+      # lethality implicit-PASS via existing mechanic + cap_per_screen + danger band.
+      design_principles_compliance:
+        koster_variance:           "PASS — radial expanding ring is a NEW shape (existing strategies use radial-CHASE; PULSE inverts to radial-AOE)"
+        schell_planable:           "PASS — 0.4s telegraph + 30px eye-safe zone means player can read + recover"
+        kahneman_loss_aversion:    "PASS — ring expansion fully visible; dodge feels skill-attributed not lucky"
+        swink_telegraph_min:       "PASS — 0.4s > 0.25s saccade ceiling"
+        powerup_response:          "PASS — TURRET slows pulse cycle, ICE freezes interval, BERSERKER absorbs detonation (all in coupled_tunables_to_watch)"
+
+    # ─────────────────────────────────────────────────────────────────
+    3_pack_hunter_pair:
+      label: "PACK"
+      strategy_id_proposed: 15
+      tier: "S+"
+      status: pending
+      family: "paired_swarm + coordinated_threat"
+      dev_test_key_suggested: { key: key_f, mnemonic: "F for pack-Friends", status: not_yet_wired, notes: "Add to KEY_TO_STRATEGY in spawner.script + key_trigger block in game.input_binding when shipping" }
+      one_liner: >
+        Spawns as a PAIR (two enemies linked at spawn). They alternate
+        tackles via a shared cooldown — only one tackles at a time. When
+        one is killed, the surviving member ENRAGES (1.4x speed + lower
+        tackle cooldown) for 6s.
+
+      player_feeling: >
+        Forces 'kill order' decisions. Killing the leading attacker is
+        intuitive but BAD — the survivor goes berserk. Patient players
+        learn to peel the trailing one first, OR clear both simultaneously
+        with AOE (turret/cascade/blackhole). Adds tactical depth to
+        mid-phase that single-actor strategies don't have.
+
+      mechanic:
+        movement: "CHASE-derived; both members move toward player but offset by 80px perpendicular (visible pair shape)"
+        spawn_rule: "ALWAYS spawn as 2 enemies; if max_enemies cap blocks the second, ENTIRE pair fails to spawn (atomic)"
+        shared_state:
+          tackle_cooldown_shared: 2.5  # vs single-enemy TACKLE_COOLDOWN 2.0
+          tackle_assignment: "alternates: pair_a_tackles_first frame, then pair_b, then pair_a..."
+        on_pair_member_killed:
+          surviving_member_enrage:
+            duration_s: 6.0
+            speed_mult: 1.4
+            tackle_cooldown_mult: 0.6  # 2.5 * 0.6 = 1.5s effective cooldown
+            visual: "sprite tint shifts to deep red; outline pulses faster"
+        cap_per_screen_pairs: 2  # = 4 enemies max in pairs, similar mass to QP_CAP=6
+
+      data_justification:
+        signal: "Mid-phase deaths share = 34.7% (n=222) but spread across 8 strategies (Predict 59, Flank L 28, QP 39, Diag A 14, Shadow 21, Billiard 19, Flank R 18, Diag B 8). No single mid strategy dominates. Result: mid-phase deaths feel ANONYMOUS — players can't form a memory of 'what killed me' because the strategy mix is too uniform. PACK introduces a NAMED mid-phase identity ('the pair got me') that players will remember + adapt to."
+        targeted_danger_index_range: "[1.5, 3.0]"
+        why_that_range: "Slightly above Predict (1.02). Pack is a MID-PHASE name-brand killer — should hit harder than the 0.2-0.6 spectator strategies (Flank/Diag/Shadow/Billiard/Intercept) but stay under the early-phase wall danger of Chase (15.5)."
+        addresses_strategy_gap: "paired_swarm (none currently); also closes 'mid-phase identity' gap — gives mid-phase a memorable boss-feel encounter"
+
+      when_kills_target: "mid (avg_survival 35-55s)"
+      phase_pattern_insertion:
+        proposed_for_HARD_PATTERN: "[9, 4, 6, 9, 1, 5, 7, 9, 2, 3, 8, 10, 3, 8, 15, 15]"  # 15 listed twice per cycle = 1 PAIR per cycle
+        rationale: "Each '15' entry spawns 2 enemies (the pair); listing it twice means 1 pair attempt per cycle. With cap_pairs=2, 2 pairs can coexist briefly during HARD phase. Cycle 16 elements at 1.6s = 25.6s; pair attempts ~once per 25s rhythm."
+        atomic_spawn_consideration: "next_phase_strategy returning 15 must trigger a special create_pair() path that respects max_enemies for BOTH spawns or aborts neither"
+
+      tunables_proposed:
+        - {name: PACK_OFFSET_PX,           range: [50, 120],  typical: 80,   file: enemy.script}
+        - {name: PACK_TACKLE_COOLDOWN_S,   range: [1.5, 4.0], typical: 2.5,  file: enemy.script, notes: "shared between pair; longer than single TACKLE_COOLDOWN 2.0 because two enemies share it"}
+        - {name: PACK_ENRAGE_DURATION_S,   range: [3.0, 9.0], typical: 6.0,  file: enemy.script}
+        - {name: PACK_ENRAGE_SPEED_MULT,   range: [1.2, 1.6], typical: 1.4,  file: enemy.script, notes: "1.6 stays under saccade ceiling for normal speed * 1.6"}
+        - {name: PACK_ENRAGE_COOLDOWN_MULT, range: [0.4, 0.8], typical: 0.6, file: enemy.script}
+        - {name: PACK_CAP_PAIRS,           range: [1, 3],     typical: 2,    file: spawner.script}
+
+      coupled_tunables_to_watch:
+        - "TACKLE_COOLDOWN 2.0 (single) — PACK_TACKLE_COOLDOWN must stay ABOVE this so pairs don't out-tackle solo enemies"
+        - "max_enemies (FPS-adapt) — pair spawn must respect cap; document the atomic rule"
+        - "FLEE_DURATION 8.0 — when a pair member is killed during turret, does the survivor ENRAGE or FLEE? Decision: FLEE wins (consistency with existing flee mechanic). Enrage only kicks in when killed without active flee-trigger"
+
+      code_impact:
+        files:
+          - "main/scene/util/strategies.lua: +PACK = 15"
+          - "main/scene/enemy/enemy.script: +STRATEGY_TARGET_RESOLVERS[15] (CHASE-derived but offset by perpendicular vector) + pack_partner_id state field + on_kill broadcast 'pack_partner_died' message + enrage state machine + draw_strategy_indicator '[PK]'"
+          - "main/scene/arena/spawner.script: +create_pair atomic spawn (mirrors create_enemy but spawns 2 with linked self.pack_partner_id) + PACK_CAP_PAIRS enforcement + PHASE_PATTERNS[2] update"
+          - "balance.yaml: 6 new entries"
+        risk_class: medium-high   # atomic-pair spawn is novel; partner_died message is a new comm channel
+        loc_estimate: "~150-200 LOC; the atomic-spawn-or-abort logic is the riskiest piece"
+
+      ux_design:
+        visual_identity: "spawn warning shows TWO red rings linked by a faint line — communicates 'they come together'; sprite outline shares a tint hue per pair so players can visually track 'these two are the same threat'"
+        enrage_feedback: "surviving member's sprite scales 1.0 -> 1.15 in 0.3s (Animator's Survival Kit anticipation); tint shifts to deep red; tracer-trail effect for 6s"
+        audio: "pair-spawn = stereo-panned dual heartbeat; partner-killed = harmonic minor stinger"
+
+      falsifiable_prediction:
+        window: "14d / 1000 fresh deaths post-ship"
+        success_criteria:
+          - "PACK achieves danger_index in [1.5, 3.0]"
+          - "Mid-phase strategy distribution becomes LESS UNIFORM (top mid-phase killer's share rises from current 9.2% Predict toward 12-18% PACK)"
+          - "p50 survival STABLE (PACK shouldn't tank survival; just shape mid-phase identity)"
+          - "When ENEMY-TEL-002 (heat_at_death) ships: PACK enrage-kills correlate with high player heat (long sustained chase)"
+        rollback_signal:
+          - "PACK danger_index >5 (atomic spawn + enrage too punishing; lower PACK_ENRAGE_SPEED_MULT to 1.2)"
+          - "Pair spawn fails frequently (>15% of pair attempts aborted by max_enemies cap) — relax cap or move to lower-density phase position"
+
+      depends_on_telemetry:
+        required_pre_ship: "Nothing strictly blocking. PACK identity will show up via existing strategy_id telemetry."
+        nice_to_have: "ENEMY-TEL-003 (kills_by_strategy_distribution) — to verify players are killing PACK in PAIRS vs only one half (kill-order signal)"
+
+      # Compliance audit added 2026-05-17 (id 356); compact form.
+      design_principles_compliance:
+        koster_variance:           "PASS — paired-swarm new family (single-actor strategies dominate today)"
+        schell_planable:           "PASS — pair spawn is announced visually (both members spawn together with linked tint); enrage is signaled by tint+scale shift, readable across the screen"
+        kahneman_loss_aversion:    "PASS — partner-killed enrage telegraph (red tint + scale punch) makes the cost of mis-prioritizing visible"
+        swink_telegraph_min:       "N/A — PACK has no telegraphed AOE pulse; identity is the pair coordination, not a timed threat. Enrage transition is 0.3s scale anim which serves as 'something changed' cue."
+        powerup_response:          "PASS — turret slows both members equally; ice freezes both; berserker absorbs both. Atomic-pair spawn respects max_enemies via the abort rule."
+
+  # ═════════════════════════════════════════════════════════════════════
+  # TIER S — next-pass; high signal but waits on a complementary change
+  # ═════════════════════════════════════════════════════════════════════
+
+  tier_s:
+
+    # ─────────────────────────────────────────────────────────────────
+    4_sentinel:
+      label: "SENT"
+      strategy_id_proposed: 16
+      tier: "S"
+      status: pending
+      family: "stationary_ambush + line_of_sight"
+      dev_test_key_suggested: { key: key_k, mnemonic: "K for Keeper (chain-chomp)", status: not_yet_wired, notes: "Add to KEY_TO_STRATEGY in spawner.script + key_trigger block in game.input_binding when shipping" }
+      one_liner: >
+        Stationary enemy at spawn point. Inert (cannot tackle, cannot
+        kill on touch) UNTIL the player enters its 200px LOS cone, at
+        which point it ACTIVATES and becomes a 1.3x-speed direct chaser
+        for 8s, then re-petrifies if player exits cone for >3s.
+
+      player_feeling: "Punishes 'park in the corner farming AOE' style. Forces continual repositioning. Like Mario's Chain Chomp."
+      mechanic:
+        idle_state: "stationary at spawn; sprite shows a 'sleeping eye' animation; no collision lethality"
+        activation_cone: "200px range, 90° arc in spawn direction; visible faint outline at all times"
+        active_chase_speed_mult: 1.3
+        active_duration_s: 8.0
+        re_petrify_after_lose_los_s: 3.0
+        cap_per_screen: 3
+
+      data_justification:
+        signal: "POWERUP-EFFICACY-001 pickup data shows players cluster pickups in early phase (12 of 12 turret pickups in early). After turret, players who don't engage just wait out the surge. Sentinel forces movement EVEN during turret-clear moments."
+        targeted_danger_index_range: "[0.3, 1.0]"
+        why_that_range: "Sentinel is BEHAVIOR-SHAPING not LETHAL. Should rarely kill but should constantly force movement decisions."
+
+      depends_on_telemetry: "ENEMY-TEL-001 (kill_kind) for sentinel-vs-tackle distinction; ENEMY-TEL-007 (spawn_quadrant_at_kill) corroborates LOS direction effectiveness"
+      blocked_until_S_plus_lands: "Ship after BRUTE (id 13) — Sentinel introduces a SECOND new mechanic in same phase pattern; conviction-budget cap"
+      risk_class: medium
+
+      # Compliance audit added 2026-05-17 (id 356); compact form.
+      design_principles_compliance:
+        koster_variance:        "PASS — stationary_ambush + line_of_sight is a NEW family (all current strategies actively chase)"
+        schell_planable:        "PASS — sleeping-eye sprite + visible 200px cone outline tell the player 'this thing wakes if you cross the line'"
+        kahneman_loss_aversion: "PASS — the cone is visible AT ALL TIMES; entering it is an informed choice"
+        swink_telegraph_min:    "PASS — activation is instant once cone entered, but the 200px range is itself the telegraph (Schell-anticipation): player sees + chooses entry"
+        powerup_response:       "PASS — turret slows active-chase phase; ice freezes; berserker absorbs. Idle-state has no collision lethality so powerup interactions are limited to the 8s active window"
+
+    # ─────────────────────────────────────────────────────────────────
+    5_splitter:
+      label: "SPLIT"
+      strategy_id_proposed: 17
+      tier: "S"
+      status: pending
+      family: "death_payload + tempo_punishment"
+      dev_test_key_suggested: { key: key_l, mnemonic: "L for spLit on death", status: not_yet_wired, notes: "Add to KEY_TO_STRATEGY in spawner.script + key_trigger block in game.input_binding when shipping" }
+      one_liner: >
+        On death, splits into 2 smaller (0.7x size, 0.85x speed) sub-enemies
+        that inherit a CHASE strategy and despawn after 4s. Sub-enemies
+        cannot themselves split.
+
+      player_feeling: "AOE clears (turret, blackhole) get 2 enemies for the price of 1 — feels powerful. Single-target kills (ironman, sniper) get a tempo punishment — risk/reward shifted."
+      mechanic:
+        primary: "BILLIARD-derived bouncing pattern (existing strategy 7)"
+        on_kill_spawn:
+          count: 2
+          inherit_strategy: 0  # CHASE
+          scale: 0.7
+          speed_mult: 0.85
+          lifetime_s: 4.0
+          can_split: false   # sub-enemies cannot split (prevents exponential explosion)
+          spawn_offset_px: 40  # +/- 40 perpendicular to player vector
+
+      data_justification:
+        signal: "max_score histogram shows 8 versions with players reaching score>100 — those players are clearing fast enough that mid-phase becomes routine. SPLIT punishes routine: every kill in mid-phase has a small tempo cost. Mid-phase becomes LESS predictable for skilled players (Koster: variance preserves learning)."
+        targeted_danger_index_range: "[0.4, 1.2]"
+        why_that_range: "Sub-enemies inherit Chase but are slow + short-lived. They mostly add 'bookkeeping load' — distinct deaths from sub-enemies should be rare but felt."
+
+      depends_on_telemetry: "ENEMY-TEL-003 (kills_by_strategy_distribution) — to count whether sub-enemies show up as their own ID in player kill counts (decision: NO, they share parent's strategy_id for analytics, distinguished only by an internal 'is_sub' flag)"
+      blocked_until_S_plus_lands: "Ship after PULSE (id 14) — both add late-mid mechanics; sequence so each can be measured cleanly"
+      risk_class: medium
+
+      # Compliance audit added 2026-05-17 (id 356); compact form.
+      design_principles_compliance:
+        koster_variance:        "PASS — death_payload + tempo_punishment is a NEW family (no current enemy DOES anything on death)"
+        schell_planable:        "PARTIAL — the split itself is not pre-telegraphed (it triggers on the player's own kill action), but the BILLIARD parent IS planable. The post-death 'oh another one' moment is intentional unpredictability per the data_justification (variance preserves learning for skilled players)."
+        kahneman_loss_aversion: "PASS — AOE clears feel like a BUFF (2-for-1 kill), single-target kills feel like a soft cost (sub-enemy survives 4s). Both framings positive for player decision-making."
+        swink_telegraph_min:    "N/A — death-payload doesn't have a windup; the kill animation IS the trigger. Anti-pattern check: sub-enemy lifetime 4s gives the player a 'something just happened' window long enough to read."
+        powerup_response:       "PASS — sub-enemies inherit CHASE strategy so all existing CHASE responses apply (turret slow, ice, berserker absorb). Atomic spawn skipped — can_split=false on sub-enemies prevents exponential explosion."
+
+    # ─────────────────────────────────────────────────────────────────
+    6_tether_pair:
+      label: "TETH"
+      strategy_id_proposed: 18
+      tier: "S"
+      status: pending
+      family: "tether_or_link + paired_swarm"
+      dev_test_key_suggested: { key: key_x, mnemonic: "X for Xross/tether-line", status: not_yet_wired, notes: "Add to KEY_TO_STRATEGY in spawner.script + key_trigger block in game.input_binding when shipping" }
+      one_liner: >
+        Two enemies linked by a visible LETHAL line (player can't cross).
+        The line is taut at distance; goes slack when one enemy is killed.
+        Killing one half deactivates the line but the survivor enrages
+        for 4s (lighter enrage than PACK).
+
+      player_feeling: "Players must navigate AROUND the pair OR kill one quickly to drop the line. Adds spatial puzzle to mid-phase."
+      mechanic:
+        primary: "two FLANK_L+FLANK_R clones spawn at fixed distance (200px); line drawn between them"
+        line_lethality: "player crossing the line during taut state = touch-kill"
+        line_break_on: "either pair member killed; survivor goes enraged (1.2x speed) for 4s"
+        movement: "both members maintain 200px separation while flanking the player"
+        cap_per_screen_pairs: 1  # only one tether-pair active; visual clutter risk
+
+      data_justification:
+        signal: "Flank L (28 deaths) + Flank R (18 deaths) currently kill independently — 46 total mid-phase deaths from a coordinated-PAIR mechanic that ISN'T coordinated. Tethering them makes the pair's identity visible AND introduces a positional-puzzle type that doesn't exist."
+        targeted_danger_index_range: "[1.0, 2.5]"
+        why_that_range: "Slightly above Predict (1.02). The line is the kill mechanism; touching members directly is also lethal but rare given they flank."
+
+      depends_on_telemetry: "ENEMY-TEL-005 (distance_to_killing_enemy) — to distinguish 'killed by line' (distance ≈ along the line) vs 'killed by member' (distance ≈ 0)"
+      blocked_until_S_plus_lands: "Ship after PACK (id 15) — both are paired patterns; sequencing keeps signals separable"
+      risk_class: medium-high   # line lethality is novel collision (segment-vs-point)
+
+      # Compliance audit added 2026-05-17 (id 356); compact form.
+      design_principles_compliance:
+        koster_variance:        "PASS — tether_or_link is a NEW family (no current strategy has two-enemy unit where killing one changes shape)"
+        schell_planable:        "PASS — line drawn continuously between the pair is the warning; player sees + plans crossing safely (kill one first OR navigate around)"
+        kahneman_loss_aversion: "PASS — line lethality is VISIBLE before contact; crossing is a chosen action, not a surprise. Survivor enrage (4s) is signposted by the line break."
+        swink_telegraph_min:    "PASS — line is visible whenever pair exists (effective telegraph = entire pair lifetime). Enrage transition is +0.3s scale anim like PACK."
+        powerup_response:       "PASS — turret + ice + berserker apply to both members. Line lethality follows members (so freezing them stops the line moving but the segment stays lethal — intentional; ICE doesn't trivialize the puzzle, just buys repositioning time)."
+
+    # ─────────────────────────────────────────────────────────────────
+    7_phase_shifter:
+      label: "PHAS"
+      strategy_id_proposed: 19
+      tier: "S"
+      status: pending
+      family: "phase_shifter + telegraphed_safety"
+      dev_test_key_suggested: { key: key_z, mnemonic: "Z for phaZe-shift", status: not_yet_wired, notes: "Add to KEY_TO_STRATEGY in spawner.script + key_trigger block in game.input_binding when shipping" }
+      one_liner: >
+        Toggles every 3s between a TANGIBLE state (lethal on touch) and
+        a PHANTOM state (passes through; visible but safe). Player can
+        safely walk through during phantom; must dodge during tangible.
+
+      player_feeling: "Adds a rhythmic predictable threat. Player learns 'count the beat' to time movement through choke points. Feels musical."
+      mechanic:
+        primary: "PREDICT-derived movement (strategy 1)"
+        state_cycle:
+          tangible_duration_s: 3.0
+          phantom_duration_s: 1.5
+          telegraph_pre_tangible_s: 0.4   # outline pulses 0.4s before tangible state engages
+        visual_states:
+          tangible: "full sprite + outline + tint at 1.0 alpha"
+          phantom:  "sprite at 0.35 alpha + dotted outline; lethal flag is FALSE"
+        cap_per_screen: 2
+
+      data_justification:
+        signal: "kill_trajectory window 50-55s shows mean_kills 4.25 (mid-phase plateau). Phase Shifter adds rhythmic OFF-windows where the player's movement options expand briefly — converts plateau into a beat-driven flow state."
+        targeted_danger_index_range: "[0.6, 1.5]"
+        why_that_range: "Half-time-tangible means effective lethality is roughly half a normal Predict. Should feel like a FAIR threat that rewards rhythm-reading."
+
+      depends_on_telemetry: "ENEMY-TEL-001 (kill_kind) — phase-shift kills are touch deaths during tangible window; want to filter out 'killed during phantom' (impossible by design but verify telemetry)"
+      blocked_until_S_plus_lands: "Ship after BRUTE + PULSE — both telegraphed-family ship first to set the player's mental model of 'enemies that warn before they kill'"
+      risk_class: medium
+
+      # Compliance audit added 2026-05-17 (id 356); compact form.
+      design_principles_compliance:
+        koster_variance:        "PASS — phase_shifter is a NEW family (toggling lethal/safe predictably is unrepresented today)"
+        schell_planable:        "PASS — 0.4s pre-tangible telegraph (outline pulse) tells player 'lethal in 0.4s'; 3s tangible + 1.5s phantom cycle is a learnable beat"
+        kahneman_loss_aversion: "PASS — phantom state is VISIBLE but safe (alpha 0.35 + dotted outline). Walking through during phantom is a chosen action; if player misjudges timing they see the tangible-transition warning"
+        swink_telegraph_min:    "PASS — 0.4s telegraph_pre_tangible_s > 0.25s saccade ceiling"
+        powerup_response:       "PASS — tangible state responds to turret/ice/berserker like any normal enemy; phantom state ignores all (intentional — phantom is the safe phase)"
+
+    # ─────────────────────────────────────────────────────────────────
+    8_laser_beam:
+      label: "LASER"
+      strategy_id_proposed: 20
+      tier: "S"
+      status: pending
+      ready_to_ship_at: "after PULSE (id 14) lands + 14d retro completes (~2026-06-01 if PULSE ships 2026-05-17). Conviction-budget: don't co-ship two telegraphed_aoe family members in same window."
+      pre_ship_checklist:
+        # Added 2026-05-17 (id 355) so the next pass can ship cleanly. Mirror
+        # of PULSE's pre_ship_checklist (id 340). Run top-to-bottom on ship day.
+        - "[ ] PULSE retro_14d.falsifiable_prediction_outcome IS NOT null (per prediction_outcome_tracker_template.anti_pattern_block)"
+        - "[ ] PULSE landed in danger band [0.5, 1.5]; if falsified_high or falsified_low, fix PULSE FIRST (cite rollback_signal) before stacking LASER_BEAM"
+        - "[ ] Fetch fresh /balance/pack — confirm late_pct stable (PULSE didn't crash late-phase retention); LASER_BEAM amplifies HARDEST identity so the base must be healthy"
+        - "[ ] Run scripts/check_balance_sync.sh + check_require_form.sh + check_pcall.sh + check_function_loc.sh — all must exit 0 before adding new tunables"
+        - "[ ] collision_audit_protocol: grep KEY_TO_STRATEGY in spawner.script for 'key_period' collision; grep KEY_TO_POWERUP for 'key_period' collision (per id 333 lesson + next_free_punctuation_2026_05_17 ledger)"
+        - "[ ] Add key_trigger { input: KEY_PERIOD action: 'key_period' } to input/game.input_binding (mirror id 333 KEY_LBRACKET pattern)"
+        - "[ ] Confirm ENEMY-TEL-001 kill_kind enum extends to include 'laser_beam' value (telemetry.lua + server.js validators)"
+        - "[ ] Extract draw_wavy / draw_beam primitive from laser_fence_handler to render util (rule_of_three: laser_handler + laser_fence_handler + laser_beam = 3 callers). SHIP THE EXTRACTION AS A SEPARATE COMMIT before the LASER_BEAM consumer commit so it can be reviewed independently (per principal_playbook post_change_audit_protocol.case_studies)."
+        - "[ ] visual_fx.lua OR render.lua: NEW expanding/rotating beam fx if existing primitive doesn't fit — verify line-vs-point kill detection reuses geometry.dist_point_to_segment (no new collision math)"
+        - "[ ] dodge_count (id 353) wire: add msg.post('/spawner#spawner', 'dodge_registered', { kind = 'laser_beam_dodged' }) when windup ends WITHOUT a player kill (analog to brute_windup_cancelled at enemy.script:870-873)"
+      family: "telegraphed_aoe + linear_beam"   # sibling of 2_pulse_charger (radial) — closes the line-of-sight_cone gap from strategy_gap_analysis
+      dev_test_key_suggested: { key: key_period, mnemonic: ". for poiNT-of-impact along the beam line", status: not_yet_wired, notes: "KEY_PERIOD chosen (not in the reserved letter list d/f/k/l/x/z for PULSE/PACK/SENT/SPLIT/TETH/PHAS). Run collision_audit_protocol pre-ship (grep KEY_TO_STRATEGY + KEY_TO_POWERUP for 'key_period')." }
+      one_liner: >
+        Stationary enemy projects a slowly-rotating laser beam — a
+        bright line from the enemy's center out to LASER_BEAM_LENGTH_PX.
+        Beam pulses lethal/safe on a 2s cycle (windup → lethal pulse →
+        recovery). Anyone on the line during the pulse window dies.
+        The beam ROTATES at LASER_BEAM_SWEEP_RAD_PER_S so the lethal
+        sector advances around the enemy slowly — players must read
+        which lane will be lethal next and step laterally.
+
+      player_feeling: >
+        Spatial puzzle layered on top of melee dodging. Where PULSE
+        forces RADIAL escape (run away from center), LASER_BEAM forces
+        LATERAL escape (step perpendicular to the beam). Different
+        evasion vocabulary in the same family. Reads like a Star Wars
+        death-laser sequence — planable, dangerous-looking, dodge-able.
+
+      mechanic:
+        movement: "stationary; orient_only (rotates beam axis at LASER_BEAM_SWEEP_RAD_PER_S)"
+        beam:
+          length_px: 400              # from enemy center outward; capped to keep visual on-screen
+          kill_radius_px: 14          # perpendicular distance from beam line that kills (matches laser_fence convention)
+          render: "reuse laser_fence_handler.draw_wavy primitive (rule_of_three: laser_handler + laser_fence_handler + LASER_BEAM = 3rd consumer; promote draw_wavy to a render util in the same pass)"
+        cycle:
+          windup_s: 0.6               # dim warning beam visible (telegraph) — Swink saccade ceiling >= 0.25s
+          lethal_pulse_s: 0.2         # bright beam, kill window
+          recovery_s: 1.0             # beam dims; rotation continues; next windup re-arms
+        rotation:
+          sweep_rad_per_s: 0.4        # ~23 deg/s — slow enough to read
+          random_initial_angle: true  # don't spawn-orient toward player; surprise readable across the screen
+        cap_per_screen: 1             # one beam at a time; multiple would unreadably bisect the playfield
+        despawn_after_pulses: 5       # ~9s lifetime per spawn (5 cycles × 1.8s); breath enemy like PULSE
+
+      data_justification:
+        signal: >
+          PULSE (when shipped) closes the rhythmic-radial gap; LASER_BEAM
+          closes the rhythmic-LINEAR gap. Phase 3 (HARDEST) currently has
+          QP/Billiard/Shadow heavy patterns but every threat is omnidirectional
+          (chase/flank/diag all converge radially). LASER_BEAM forces
+          PERPENDICULAR movement — a movement vocabulary the player can't
+          collapse to "run away from enemies". Skill-check: read the beam
+          arc, predict next-second sector, step sideways. Also: the beam
+          ROTATING means even a stationary player gets hit eventually if
+          they don't read the sweep — punishes passive play distinctly
+          from PULSE (which punishes proximity-to-center).
+        targeted_danger_index_range: "[0.5, 1.5]"
+        why_that_range: "Survivable but behavior-shaping; same band as PULSE. Players who don't read the sweep eat the pulse; players who do feel masterful. NOT a lethality bump — PULSE + BRUTE already carry the high-danger telegraphed slot."
+        addresses_strategy_gap: "line_of_sight_cone (degenerate single-direction case) from meta.data_snapshot_2026_05_02.strategy_gap_analysis.unrepresented_mechanic_families — 'no enemy whose threat is directional (visible cone) rather than radial'"
+
+      # Added 2026-05-17 (id 355). Compliance check against design_principles_
+      # applied. Run this audit on every new entry BEFORE marking pre_ship_
+      # checklist complete; mismatches flagged here block ship-day per the
+      # red_lines rule "no multi-mechanic strategies".
+      design_principles_compliance:
+        ESS_pure_function_resolver: "PASS — STRATEGY_TARGET_RESOLVERS[20] is a pure function: target = self_pos (stationary). No external state mutation."
+        koster_variance_preserves_learning: "PASS — line vs ring is a NEW sub-shape within telegraphed_aoe family; not a 4th radial-pulse variant. Brings perpendicular-escape vocabulary that no existing strategy uses."
+        schell_planable_vs_reactive: "PASS — fully planable. 0.6s windup + rotation angle visible during dim phase = player reads which sector goes lethal next. Reactive deaths feel unfair; LASER_BEAM deaths feel earned (player saw the warning + chose poorly OR couldn't reposition in time)."
+        kahneman_loss_aversion_telegraph: "PASS — beam visible throughout cycle (dim during windup + recovery, bright during pulse). Loss is VISIBLE before it lands. Dodge feels like skill-attribution: 'I stepped out just in time'."
+        fitts_swink_telegraph_min_250ms: "PASS — LASER_BEAM_WINDUP_S typical 0.6s (range [0.4, 1.0]); well above 0.25s saccade ceiling. Player has time to read direction + reposition perpendicular."
+        ddd_one_conceptual_identity: "PASS — single identity 'rotating laser turret'. Rotation is part of the identity (one shape, one motion). Pulse cycle is timing of the same identity, not a second mechanic. Splits not needed."
+        powerup_response_documented: "PASS — coupled_tunables_to_watch enumerates TURRET / ICE / BERSERKER / GHOST behavior explicitly. All respond as expected (TURRET slows rotation; ICE slows windup; BERSERKER absorbs; GHOST passes through)."
+        per_strategy_cap_required: "PASS — LASER_BEAM_CAP = 1 typical; range [1, 2]. Rationale documented (two beams would bisect playfield). Matches SHADOW_CAP / QP_CAP / BRUTE_CAP convention."
+        predictable_lethality: "PASS — danger_index target [0.5, 1.5] + rollback_signal cited (both ends of the band)."
+        easy_phase_red_line: "PASS — phase_pattern_insertion explicitly forbids EASY/NORMAL; only HARDEST."
+
+      when_kills_target: "late (avg_survival 60-90s; HARDEST_PATTERN phase)"
+      phase_pattern_insertion:
+        proposed_for_HARDEST_PATTERN: "[9, 6, 7, 9, 3, 10, 8, 9, 14, 6, 7, 10, 9, 8, 20]"  # appends 1 LASER_BEAM per cycle after PULSE (14) ships; replaces a trailing 10 to keep cycle length 15
+        rationale: "1 of 15 = 6.7% in HARDEST. With cap=1 and HARDEST spawn 1.2s, beam appears ~once per 18s rhythm. 5-pulse lifetime = 9s of active beam per spawn. Different lethality channel from QP/Shadow so phase identity (variety) gains without volume bump."
+        do_NOT_put_in_phase_2_HARD: "Players need mid-phase to feel like positional flow; introducing rotating beam in HARD overcomplicates the read. HARDEST is the right phase for spatial puzzles."
+        do_NOT_put_in_phase_0_1: "Red-line: complex strategies in EASY/NORMAL break onboarding."
+
+      tunables_proposed:
+        - {name: LASER_BEAM_WINDUP_S,        range: [0.4, 1.0],  typical: 0.6,  file: enemy.script, notes: "telegraph must be >= 0.25s (Swink saccade); too long = ignorable"}
+        - {name: LASER_BEAM_PULSE_S,         range: [0.10, 0.30], typical: 0.2, file: enemy.script, notes: "the lethal window; tight so the dodge is reactive not deliberate"}
+        - {name: LASER_BEAM_RECOVERY_S,      range: [0.5, 2.0],  typical: 1.0,  file: enemy.script}
+        - {name: LASER_BEAM_LENGTH_PX,       range: [300, 600],  typical: 400,  file: enemy.script, notes: "screen is 640x1136; 400px covers half the canvas diagonally without filling it"}
+        - {name: LASER_BEAM_KILL_R_PX,       range: [8, 24],     typical: 14,   file: enemy.script, notes: "matches LASER_FENCE_KILL_R convention; perpendicular distance to beam"}
+        - {name: LASER_BEAM_SWEEP_RAD_PER_S, range: [0.2, 0.8],  typical: 0.4,  file: enemy.script, notes: "~23 deg/s; readable arc per pulse cycle"}
+        - {name: LASER_BEAM_CAP,             range: [1, 2],      typical: 1,    file: spawner.script, notes: "two beams on screen would bisect playfield into uncrossable sectors"}
+        - {name: LASER_BEAM_DESPAWN_AFTER,   range: [3, 8],      typical: 5,    file: enemy.script, notes: "lifetime in pulses; 5 = 9s @ 1.8s cycle"}
+
+      coupled_tunables_to_watch:
+        - "TURRET_PROXIMITY_RANGE 250 — turret slow MUST cover laser beam length and slow the rotation cycle (consistency with PULSE coupling)"
+        - "ICE_SLOW_FACTOR — does ice slow the laser beam cycle? Decision: YES (consistency); multiply windup_s + recovery_s by current slow factor"
+        - "BERSERKER invincibility window — must absorb beam pulse; reuse absorb_states.lua flag"
+        - "GHOST pass-through — should ghost absorb the beam pulse like other lethal-touch? Decision: YES (ghost canonically immunizes; beam is just another lethal channel)"
+        - "LASER_FENCE_KILL_R = 18 (balance.yaml as of id 330) — keep LASER_BEAM_KILL_R below or equal so enemy beams aren't FATTER than player beams"
+
+      code_impact:
+        files:
+          - "main/scene/util/strategies.lua: +LASER_BEAM = 20"
+          - "main/scene/enemy/enemy.script: +STRATEGY_TARGET_RESOLVERS[20] (stationary target = self_pos) + LASER_BEAM state machine (idle/windup/pulse/recovery + per-frame angle += sweep_rad_per_s * dt) + draw_strategy_indicator '[LB]' + new state fields (lb_phase, lb_phase_timer, lb_angle, lb_pulses_done)"
+          - "main/scene/arena/spawner.script: +LASER_BEAM_CAP enforcement in create_enemy + per-frame collision check (player_pos vs beam segment during pulse window) + PHASE_PATTERNS[3] update"
+          - "main/scene/util/visual_fx.lua OR main/scene/util/render.lua: extract draw_wavy / draw_beam primitive from laser_fence_handler (rule_of_three threshold hit: laser + laser_fence + laser_beam = 3 callers). LASER_BEAM consumes the extracted primitive — pulse intensity drives amplitude, windup uses dim color."
+          - "balance.yaml: 8 new entries (one per tunable above)"
+          - "main/scene/util/network/telemetry.lua: extend kill_kind enum case to include 'laser_beam' (alongside 'tackle' | 'touch' | 'brute_lunge' | 'pulse_ring')"
+        risk_class: medium-high   # new visual fx + line-vs-point collision during pulse window
+        loc_estimate: "~120-160 LOC including the visual_fx extraction (which DRYs the existing laser + laser_fence pair)"
+
+      ux_design:
+        visual_identity: "Sprite = small octagonal turret (1.2x normal scale); base sprite tint vmath.vector4(0.85, 0.85, 0.85, 1) — neutral until cycle begins."
+        beam_color_windup:  "vmath.vector4(1.0, 0.15, 0.10, 0.45) — dim red (matches BRUTE cone telegraph color for cross-pattern recognition)"
+        beam_color_pulse:   "vmath.vector4(1.0, 0.15, 0.10, 1.0) — full red, bright"
+        beam_color_recovery: "vmath.vector4(1.0, 0.15, 0.10, 0.15) — barely visible after-image, fades to nothing"
+        amplitude_during_pulse: "uses tesla-coil wave pattern from laser_fence_handler — sin jitter perpendicular to axis amplifies during pulse window; conveys 'something powerful flowed through' even after the kill window closes"
+        audio: "rising-pitch hum during windup; sharp 'fire' on pulse; descending dissonance on recovery (deferred per PWUP-006 / audio sprint)"
+        accessibility: "telegraph stays visible during windup (alpha 0.45) so reduced-motion players don't lose the read; line geometry is identity-independent (no reliance on hue alone — line position IS the signal)"
+
+      falsifiable_prediction:
+        window: "14d / 1000 fresh deaths post-ship"
+        success_criteria:
+          - "LASER_BEAM achieves danger_index in [0.5, 1.5]"
+          - "late_pct stays in [0.07, 0.12] — LASER_BEAM doesn't crash HARDEST retention"
+          - "dodge_count (id 353) shows a non-zero share of 'laser_beam_dodged' kind events for HARDEST-reached runs (target: p50 dodges per run >= 2 once LASER_BEAM ships, up from p50 dodges via tackle_escaped + brute_windup_cancelled alone)"
+          - "When ENEMY-TEL-001 kill_kind extends to 'laser_beam': pulse-attributed deaths are bounded to HARDEST phase (no leakage to mid)"
+        rollback_signal:
+          - "LASER_BEAM danger_index > 2.5 (too punishing; lower LASER_BEAM_PULSE_S 0.20 → 0.15 OR shrink LASER_BEAM_KILL_R 14 → 10)"
+          - "LASER_BEAM danger_index < 0.2 (ignorable; raise LASER_BEAM_PULSE_S 0.20 → 0.30 OR raise LASER_BEAM_CAP 1 → 2)"
+          - "late_pct drops below 0.06 (LASER_BEAM cleared all late-game; revert)"
+
+      depends_on_telemetry:
+        required_pre_ship: "ENEMY-TEL-001 (kill_kind) — needs extension to include 'laser_beam' enum value so /balance/enemies can isolate LASER_BEAM deaths from generic touch"
+        nice_to_have: "ENEMY-TEL-005 (distance_to_killing_enemy) — verifies the kill came from beam-distance-perpendicular, not enemy body contact"
+        shipped_2026_05_17: "dodge_count (scoreboard.dodges + spawner.dodge_count, id 353) — instrumentation can extend with kind='laser_beam_dodged' when the windup ends without a player kill (analog to brute_windup_cancelled). Already in the wire; one new branch in tick_laser_beam."
+
+      blocked_until_S_plus_lands: "Ship after PULSE (id 14) lands + 14d retro completes. PULSE establishes the rhythmic-AOE family; LASER_BEAM extends it to linear. Sequence keeps signals clean (id 268 retro: don't ship two same-family patterns in the same window)."
+
+      pair_program_consultants:
+        - v1_0_principal_uiux_defold_solone.yaml  # microinteraction_timings + telegraph design
+        - v1_0_solone_principal_coding_playbook.yaml  # rule_of_three extraction trigger + post_change_audit_protocol
+        - v1_0_principal_pm_agile_solone.yaml  # sequencing (PULSE retro before ship)
+
+  # ═════════════════════════════════════════════════════════════════════
+  # SEQUENCING + DEPENDENCY GRAPH
+  # ═════════════════════════════════════════════════════════════════════
+  sequencing:
+    do_in_this_order_by_data_leverage:
+      - 0: "1_telegraphed_brute (id 13) — SHIPPED log 284. Now in 14d observation window; do not stack another S+ before this lands signal."
+      - 1: "2_pulse_charger (id 14) — ships next once BRUTE 14d window closes. Late-phase flavor."
+      - 2: "3_pack_hunter_pair (id 15) — ships after pulse lands telemetry. Mid-phase identity."
+      - 3: "4_sentinel (id 16) — Tier S; now unblocked by BRUTE. Can ship in parallel with PULSE 14d wait if tier-S separation is acceptable."
+      - 4: "5_splitter (id 17) — Tier S"
+      - 5: "6_tether_pair (id 18) — Tier S; high implementation complexity (segment collision)"
+      - 6: "7_phase_shifter (id 19) — Tier S; complements telegraphed family"
+      - 7: "8_laser_beam (id 20) — Tier S; blocks on PULSE settle. SHIPS LAST in telegraphed-family arc so the three members (BRUTE / PULSE / LASER_BEAM) land one-at-a-time with clean signal separation. Also: LASER_BEAM is the rule_of_three trigger for extracting draw_wavy/draw_beam from laser_fence_handler — coordinate the extraction in the same pass so 3 callers share one primitive."
+
+    conviction_budget_reminder: |
+      Per principal_playbook conservative_pass_indicators: 1-2 high-conviction
+      moves per pass. Each new strategy = ONE pass. Resist batching:
+        - "telegraphed family ship 3 enemies in a release"  → NO
+        - "ship 1 enemy, observe 14d, ship next"            → YES
+      The 7-pattern catalog above is a 7-PASS plan, not a 1-pass plan.
+
+    dependency_graph:
+      blocks:
+        BRUTE_id_13:    [SENTINEL_id_16, PHASE_SHIFTER_id_19, LASER_BEAM_id_20]   # all telegraphed family or rule-of-three downstream; brute ships first
+        PULSE_id_14:    [SPLITTER_id_17, PHASE_SHIFTER_id_19, LASER_BEAM_id_20]   # rhythm-family precedes phase-shift; LASER_BEAM is rhythmic-linear sibling
+        PACK_id_15:     [TETHER_id_18]                          # paired-family precedes tether
+      independent: []
+
+    cross_reference_to_telemetry_roadmap:
+      ENEMY-TEL-001_kill_kind:   "REQUIRED before tuning any S+ pattern's danger; without it BRUTE/PULSE deaths are conflated with tackle deaths"
+      ENEMY-TEL-003_kills_by_strategy_distribution: "Nice-to-have for PACK (kill-order signal) and SPLITTER (sub-enemy attribution)"
+      ENEMY-TEL-005_distance_to_killing_enemy: "REQUIRED for TETHER_id_18 (must distinguish line-kill from member-kill)"
+      ENEMY-TEL-006_enemy_age_at_kill: "Nice-to-have for BRUTE (telegraph-effectiveness signal: did the kill land during windup or lunge?)"
+
+  # ═════════════════════════════════════════════════════════════════════
+  # RED LINES — design constraints carried over from playbook
+  # ═════════════════════════════════════════════════════════════════════
+  red_lines:
+    - "Never put any of these strategies in PHASE_PATTERNS[0] (EASY). Onboarding wall principle from principal_playbook + balance_llm_teaching.red_lines."
+    - "Each new strategy introduces ONE conceptual identity. No multi-mechanic strategies (e.g. 'BRUTE that also splits and tethers'). Split into separate IDs."
+    - "Telegraph durations must be >= 250ms (Swink saccade ceiling). Below that, the warning is unreadable and the death feels unfair."
+    - "Per-strategy caps required for any new spawn that scales (PACK_CAP_PAIRS, BRUTE_CAP, PULSE_CAP, ...). Match SHADOW_CAP/QP_CAP convention."
+    - "Lethality of a new strategy must be PREDICTABLE before ship. Cite a danger_index target range; rollback if observed danger lies outside the predicted [low, high] band."
+    - "Each pattern must specify whether it should respond to existing powerups (turret slow, ice slow, berserker invincibility, ghost pass-through). Default: YES; if NO, document why."
+    - "Atomic-spawn patterns (PACK, TETHER) must declare a pair-abort rule for max_enemies cap edge cases."
+
+  # ═════════════════════════════════════════════════════════════════════
+  # IMPLEMENTATION TEMPLATE
+  # ═════════════════════════════════════════════════════════════════════
+  implementation_template:
+    per_strategy_landing_steps:
+      - "1. balance.yaml: append every new tunable with {file, current, history, range, notes}"
+      - "2. main/scene/util/strategies.lua: +1 enum row"
+      - "3. main/scene/enemy/enemy.script: +STRATEGY_TARGET_RESOLVERS row + state machine + draw_strategy_indicator label"
+      - "4. main/scene/arena/spawner.script: PHASE_PATTERNS update + per-strategy cap if needed + (optional) atomic-spawn helper for paired patterns"
+      - "5. main/scene/util/visual_fx.lua: NEW fx if telegraph/ring/line is novel"
+      - "6. DEV TEST KEY (mandatory): wire a keyboard shortcut so the strategy can be spawned on-demand during dev playtests — see dev_test_spawn_key block below"
+      - "7. balance_telemetry_roadmap.yaml: cross-reference if pattern needs new data"
+      - "8. log_refactor_llm_claude.yaml: entry with strategy_id + falsifiable prediction + rollback signal"
+      - "9. Run scripts/check_balance_sync.sh + scripts/bump_version.sh patch"
+      - "10. Run post_change_audit_protocol per principal_playbook 1.4.7 — check require_path_form_drift, doc_accuracy, anti_pattern_replay"
+
+    dev_test_spawn_key:
+      why_mandatory: |
+        Each new strategy ID needs a debug key so playtesters can spawn it
+        at-will WITHOUT waiting for the phase pattern cycle to roll it up.
+        Dev-test keys are how every existing strategy was tuned (TACKLE,
+        SHADOW, FALSE9, etc. all have keys). New patterns without a key
+        can't be exercised in isolation, can't be A/B-compared in dev,
+        and can't be reproduced for bug reports.
+      pattern_to_match:
+        spawner_lua_table: "main/scene/arena/spawner.script lines 892-909 — KEY_TO_STRATEGY (digits 0-9 currently mapped to strategy ids 0-9)"
+        input_binding_file: "input/game.input_binding — every key_trigger block defines an action_id consumed by spawner on_input"
+      wiring_steps:
+        - "1. Pick a free key. Existing usage:"
+        - "   - KEY_0..KEY_9 -> KEY_TO_STRATEGY (strategies 0-9). For new strategy IDs (13+), use a LETTER not yet bound."
+        - "   - KEY_Q/W/E/R/T/Y/U/I/O/P/G/H/J/C/B/V/M/S -> KEY_TO_POWERUP (taken)."
+        - "   - KEY_A -> spawn_false9_pair (taken)."
+        - "   - Free letters as of 2026-05-02: D, F, K, L, N, X, Z (7 slots) — first-come, first-served at ship time."
+        - "2. Add key_trigger block to input/game.input_binding:"
+        - "     key_trigger { input: KEY_<X> action: \"key_<x>\" }"
+        - "3. Add row to KEY_TO_STRATEGY in spawner.script:"
+        - "     [hash(\"key_<x>\")] = <strategy_id>,"
+        - "4. Verify on game launch — pressing the key should immediately spawn ONE enemy of that strategy at the player's nearest edge spawn position."
+        - "5. Document the binding in this file's per-entry dev_test_key_suggested field once committed."
+      caveats:
+        - "Defold runs key bindings through input_binding's action_id; if the key isn't declared in game.input_binding, KEY_TO_STRATEGY's hash() will never match — silent dev failure."
+        - "Some keys (KEY_A) are taken by special handlers (spawn_false9_pair) — don't reuse without understanding the dispatcher in spawner.on_input."
+        - "Keys are dev-only. They route through on_input which fires regardless of game state; they should NOT trigger during release builds (release uses the same bundle but no test fingers on letter keys)."
+      next_free_letters_2026_05_02: [d, f, k, l, x, z]   # n claimed by BRUTE log id 284
+      # 2026-05-17 (id 354): 8_laser_beam was added with strategy_id=20 but
+      # claims a PUNCTUATION key (KEY_PERIOD) NOT a letter — the 6 reserved
+      # letters above are full for the 6 pending pre-LASER_BEAM entries
+      # (PULSE=d / PACK=f / SENT=k / SPLIT=l / TETH=x / PHAS=z). When the
+      # 6 reserved letters are claimed, the NEXT pending strategy beyond
+      # LASER_BEAM should use the next free punctuation key in the
+      # powerup_brainstorm.dev_test_spawn_key.coordination_with_enemy_brainstorm
+      # list (KEY_PERIOD claimed by 8_laser_beam → next free: KEY_COMMA,
+      # KEY_TAB; KEY_LBRACKET taken by laser_fence + KEY_RBRACKET reserved
+      # for decoy powerup).
+      next_free_punctuation_2026_05_17: [key_comma, key_tab]
+      assignment_decision_rule: "When shipping a pattern, claim the LOWEST-INDEX free letter from the list above and update both files (this brainstorm's per-entry dev_test_key_suggested + spawner.script KEY_TO_STRATEGY + game.input_binding). Update next_free_letters by removing the claimed key. If letter list is full (all 6 reserved by pending entries), claim from next_free_punctuation list instead."
+      collision_audit_protocol:
+        # Added 2026-05-08 (id 332) after laser_fence was bound to key_n while
+        # BRUTE already owned it in KEY_TO_STRATEGY. The on_input dispatcher
+        # checks KEY_TO_STRATEGY before KEY_TO_POWERUP — colliding entries
+        # produce silent dev failures (the press still spawns SOMETHING, just
+        # the wrong thing). Mandatory check before any new key claim:
+        - "1. grep -n 'KEY_TO_STRATEGY' main/scene/arena/spawner.script to read current bindings"
+        - "2. grep -n 'KEY_TO_POWERUP' main/scene/arena/spawner.script to read current bindings"
+        - "3. Verify the proposed action_id appears in NEITHER table before adding"
+        - "4. If targeting an enemy strategy AND a powerup already uses the letter (or vice versa): retarget the LATER-shipping entry to a punctuation key (KEY_LBRACKET, KEY_RBRACKET, KEY_COMMA, KEY_PERIOD, KEY_TAB) per powerup_brainstorm.dev_test_spawn_key.coordination_with_enemy_brainstorm"
+      brainstorm_caught_a_bug:
+        date: "2026-05-08 (id 332)"
+        what_caught: "KEY_N collision: BRUTE claimed key_n in log 284; laser_fence (powerup) bound key_n in log 327. KEY_TO_STRATEGY dispatcher-first ordering made the powerup binding silently dead."
+        rule_validated: "dev_test_spawn_key.caveats explicitly warned about this exact failure mode. Adding collision_audit_protocol above formalizes the pre-check that would have prevented the bug."
+
+    log_entry_template: |
+      - id: <next>
+        date: <YYYY-MM-DD>
+        type: enemy_pattern_new
+        scope: [enemy, strategy_id_<N>, phase_pattern, <family>]
+        driver: |
+          Implements enemy_brainstorm.yaml.<entry_key> (tier <T>).
+          Closes the <family> mechanic gap noted in
+          enemy_brainstorm.meta.data_snapshot_<DATE>.strategy_gap_analysis.
+        ...
+
+  # ═════════════════════════════════════════════════════════════════════
+  # UPDATE PROTOCOL
+  # ═════════════════════════════════════════════════════════════════════
+  update_protocol:
+    on_shipping_a_pattern:
+      - "Move entry from tier_s_plus or tier_s to a new top-level shipped_patterns section"
+      - "Cite the log id where it landed"
+      - "Update sequencing.do_in_this_order — remove the shipped item; promote next from S"
+      - "If the shipped pattern unblocks a dependent (per dependency_graph.blocks), note 'now_unblocks: [...]'"
+      - "Refresh meta.data_snapshot if 14d has passed since last refresh"
+
+    on_finding_a_new_pattern_idea:
+      - "Default tier: A (lower than S; we already have 7 catalogued)"
+      - "Promote to S only if it closes an unrepresented family in strategy_gap_analysis OR addresses a NEW data signal"
+      - "Promote to S+ only if data leverage is confirmed (target danger_index range with stated rollback signal)"
+
+    bump_version_when:
+      major: ["new tier added (e.g. tier_s_minus or tier_a)", "strategy_gap_analysis taxonomy revised"]
+      minor: ["new pattern added or shipped + tier promotion/demotion", "dependency_graph extended"]
+      patch: ["typo / clarification / data_snapshot refresh"]

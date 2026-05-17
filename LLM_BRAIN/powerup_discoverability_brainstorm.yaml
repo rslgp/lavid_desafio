@@ -1,0 +1,921 @@
+# powerup_discoverability_brainstorm.yaml
+# Pair-programmed by:
+#   - LLM_BRAIN/v1_0_principal_uiux_defold_solone.yaml
+#   - LLM_BRAIN/v1_0_principal_coloring_specialist_ict6.yaml
+# Reference consultants:
+#   - LLM_BRAIN/v3_ui_ux.yaml
+#   - LLM_BRAIN/v3_1_book_knowledge_base.yaml
+#   - LLM_BRAIN/ui_ux_brainstorm.yaml (for namespacing & non-overlap)
+#
+# Trigger: playtester feedback that players don't know powerups exist
+# or that they need to be collected to kill enemies.
+#
+# Namespace PWUP-NNN. Kept separable from UXBR (currently up to 040 with
+# a/b splits) so the powerup-feel sprint is a coherent atomic backlog.
+
+meta:
+  id: powerup_discoverability_brainstorm
+  version: 0.6.0
+  prefix: PWUP
+  authored_by_consultants:
+    - v1_0_principal_uiux_defold_solone.yaml
+    - v1_0_principal_coloring_specialist_ict6.yaml
+  pair_program_consultants:
+    # Sprint 1 implementation pair-programmed with the coding playbook so
+    # the visual-only nucleus respected SRP / DRY / SOT / no-magic-literals.
+    - v1_0_solone_principal_coding_playbook.yaml
+  reference_consultants:
+    - v3_ui_ux.yaml
+    - v3_1_book_knowledge_base.yaml
+    - ui_ux_brainstorm.yaml
+  problem_statement: >-
+    Playtesters report not knowing powerups exist or that they need to
+    be collected to kill enemies. The spawn -> collect -> recognize loop
+    is currently silent on three of three feedback channels (visual,
+    motion, audio). Powerups materialize with only a 6Hz scale pulse,
+    pickup is a 7-frame radial burst with no audio, the HUD timer bar
+    has no icon or label, and there is zero onboarding.
+  outcome_target: >-
+    A first-time player should, within their first 30 seconds:
+    (1) notice when a powerup spawns,
+    (2) understand it can be collected,
+    (3) feel a satisfying confirmation when collected,
+    (4) recognize what they currently have via HUD.
+  outcome_metric: >-
+    First-time-player powerup pickup rate >= 80% within first 30s
+    (currently unmeasured -- PWUP-005 unblocks this).
+  ticket_counts:
+    # Sprint 1 split three S+/A tickets: 002 -> 002a/b, 004 -> 004a/b, 015 -> 015a/b.
+    # Sprint 2 found render.draw_text works from pure-lua modules so PWUP-002b
+    # and PWUP-003 split further once their text-half blockers vaporized:
+    #   002b -> 002b (text, ship) + 002c (audio, defer)
+    #   003  -> 003a (text, ship) + 003b (icon, defer)
+    # Net live tickets: 20 originals + 5 splits = 25.
+    s_plus: 8      # 001, 002a, 002b, 002c, 003a, 003b, 004a, 004b
+    s: 4           # 005, 006, 007, 008
+    a_plus: 3      # 009, 010, 011
+    a: 6           # 012, 013, 014, 015a, 015b1, 015b2
+    b: 3           # 016, 017, 018
+    c: 2           # 019, 020
+    total: 26
+  status_summary:
+    # Sprint 1 (2026-05-05): visual+motion nucleus shipped, 8 tickets.
+    # Sprint 2 (2026-05-05): + telegraph + text float + bar label = 11 shipped.
+    # Sprint 3 (2026-05-05): + first-pickup banner + no-pickup hint + combo = 14.
+    # Sprint 4 (2026-05-05): + PWUP-014 active stack + PWUP-015b1 warning pulse
+    #                        + PWUP-003b icon glyph (concurrent agent sidestepped
+    #                        the sprite-atlas blocker by drawing a filled square
+    #                        via the existing draw_horizontal_bar primitive).
+    # Sprint 5 (2026-05-08): NO new tickets shipped. laser_fence (a brand-new
+    #                        user-introduced powerup, see powerup_brainstorm
+    #                        .user_introduced_ships) flowed through ALL of the
+    #                        shipped infrastructure WITHOUT requiring any of
+    #                        these tickets to change: PWUP-001 spawn chord +
+    #                        PWUP-002a/b pickup burst+text + PWUP-003a HUD
+    #                        label + PWUP-003b icon glyph + PWUP-004a/b
+    #                        first-pickup boost + PWUP-008 magnetic glow +
+    #                        PWUP-011 re-pickup flash + PWUP-014 active stack
+    #                        + PWUP-015a/b1 expiry warning + PWUP-017 combo
+    #                        + PWUP-018 reduced-motion gate all auto-pick up
+    #                        the new powerup via length-of-POWERUPS or palette
+    #                        registry. This is the design durability win the
+    #                        registry-driven approach was supposed to deliver.
+    pending: 0
+    shipped: 17    # PWUP-001, 002a, 002b, 003a, 003b, 004a, 004b, 005, 007, 008, 011, 012, 014, 015a, 015b1, 017, 018
+    deferred: 9    # PWUP-002c, 006, 009, 010, 013, 015b2, 016, 019, 020
+
+  # Master umbrella: this brainstorm is the SOURCE OF TRUTH for UXBR-031
+  # (powerup pickup chord 4-phase audit) in the parent ui_ux_brainstorm.
+  # UXBR-031 was split 2026-05-13 into UXBR-031a (visual + motion -- shipped
+  # via this file's 17 tickets) + UXBR-031b (per-powerup audio -- deferred,
+  # same blocker as PWUP-002c / 006 / 015b2). Successor sessions:
+  #   * If you are executing UXBR-031: DELEGATE here. Do not re-derive the
+  #     visual + motion audit; cite the PWUP tickets via shipped_at + file:line.
+  #   * If you are adding a 19th audio sample asset, ship PWUP-002c +
+  #     PWUP-006 + PWUP-015b2 together; UXBR-031b automatically closes
+  #     because its only acceptance criterion is shared with this bundle.
+  satisfies_master_umbrellas:
+    - umbrella: UXBR-031a
+      file:    LLM_BRAIN/ui_ux_brainstorm.yaml
+      surface: "powerup pickup chord 4-phase audit -- visual + motion half"
+      status:  shipped
+      rationale: >-
+        The 17 PWUP tickets shipped here cover anticipation (PWUP-007)
+        / pickup (PWUP-001 + 002a/b + 004a/b + 008 + 011 + 017)
+        / active (UXBR-013 + PWUP-003a/b + 014)
+        / warning (PWUP-015a + 015b1)
+        / expiration (via player_movement.script timed_effect on_expire)
+        + reduced-motion gate (PWUP-018). Together they satisfy the
+        4-phase consultant chord (powerup_lifecycle in
+        v1_0_principal_uiux_defold_solone.yaml) for every timed powerup.
+    - umbrella: UXBR-031b
+      file:    LLM_BRAIN/ui_ux_brainstorm.yaml
+      surface: "powerup pickup chord -- per-powerup audio cue"
+      status:  deferred_in_lockstep
+      rationale: >-
+        Shares the audio-asset blocker with PWUP-002c (pickup chord
+        audio) + PWUP-006 (per-powerup chord audio) + PWUP-015b2
+        (warning tick audio). Wire is a 1-line sound.play() at
+        on_powerup_collected once the 19 chime samples exist.
+
+  # First-30s self-test protocol. discoverability_metrics' step_3 is
+  # blocked on server-side first-time-player filtering (DISC-METRICS-001).
+  # While that lands, this is the AT-DESK proxy — a 5-minute drill any
+  # contributor can run before bumping a discoverability-touching change
+  # to validate the spawn → notice → collect loop reads cleanly to fresh
+  # eyes. Pass-fail is qualitative; the protocol catches the failure
+  # modes the registries can't enforce automatically.
+  first_30s_simulation_protocol:
+    when_to_run: "BEFORE bumping any change that touches powerup.script / player_movement.script / powerup_palette.lua / powerup_timer_bar.lua / visual_fx PICKUP_OPTS. The diff doesn't have to be intentional discoverability — even a render-layer tweak can break a chord."
+    preparation:
+      - "Clear sys.save() data: sys.save(sys.get_save_file('mobilegame', 'scores'), {}). Forces state.first_pickup_done = false on next boot."
+      - "Disable reduced-motion (settings.is_reduced_motion = false). The base path needs to pass before the a11y path is meaningful."
+      - "Set difficulty to NORMAL. EASY skips strategies that compete for player attention; HARD adds danger that masks discoverability fairness."
+      - "Open the game with fresh eyes. If you've played 100 runs today, look away from the monitor for 60s before pressing start."
+    drill:
+      - "1. Press start. Note the wall-clock second when the first powerup TELEGRAPH ring appears (PWUP-007). Target: < 4s after start."
+      - "2. Count seconds from telegraph until you NOTICED the powerup as such (i.e. recognized it as collectible, not just 'a thing on screen'). Target: < 1s after sprite reveal."
+      - "3. Move toward the powerup. The pulse amplitude should visibly increase as you cross MAGNETIC_DIST (PWUP-008). Target: ✓ if you feel the response on approach."
+      - "4. Collect it. Within 200ms you should perceive: identity-color burst (PWUP-002a) + floating '+POWERNAME' text (PWUP-002b) + first-pickup boost burst (PWUP-004a) + first-pickup banner 'POWER UP!' (PWUP-004b) + scale-pop on the player. Target: ALL 5 fire same-frame; if any is late or missing the chord is broken."
+      - "5. Look at the bottom HUD bar. You should see: identity-color filled bar at ~100% width (PWUP-003a label visible) + identity-color icon glyph in the inset zone (PWUP-003b)."
+      - "6. Move around. Bar drains over the duration. Target: when bar crosses 1.5s remaining (POWERUP_WARN_TIME), the bar should visibly pulse (PWUP-015b1) AND if the powerup is player-side-timed (LASER_OPTS / IRONMAN_OPTS shape) the player sprite should tint-pingpong (PWUP-015a)."
+      - "7. Let the powerup expire. The bar disappears. Target: expiry-ring fx fires (existing visual_fx.EXPIRY_RING_OPTS)."
+      - "8. Quickly approach a SECOND powerup (within 8s of game start to not trigger the no-pickup-hint). Pick it up. Target: ALL the same chord items fire EXCEPT no PWUP-004a/b boost (first_pickup_done is now true) — re-pickup burst (PWUP-011) should look lighter/quicker than the first."
+      - "9. If two powerups land within 3s of each other (COMBO_WINDOW), the combo banner 'DOUBLE POWER!' (PWUP-017) should fire. Try to trigger this if a free second powerup is on screen."
+      - "10. Ignore powerups for 8 seconds. The 'GRAB THE POWERUPS!' banner (PWUP-012) should fire ONCE. Target: appears around the 8s mark, not blocked by other banners."
+    pass_fail:
+      pass_threshold: |
+        9 of 10 drill items pass. The remaining 1 should be a DOCUMENTED
+        N/A (e.g. drill item 5 PWUP-003b icon is N/A when atlas blocker
+        from deferred_unblock_dependency_graph hasn't landed yet).
+      fail_action: |
+        Any silent miss (chord channel didn't fire when it should have)
+        blocks the bump. Investigate which registry is incomplete:
+          - identity_channels: palette.BURST_COLORS / palette.LANG_KEYS
+          - spawn_channels:    powerup.script SPAWN_OVERSHOOT_DUR / TELEGRAPH_DUR
+          - pickup_channels:   visual_fx PICKUP_OPTS / state.first_pickup_done
+          - active_channels:   timer_bar.configure registry / mirror_keys
+          - warning_channels:  warning_alpha_mult / sprite_tint.warning_pulse
+      what_this_protocol_can_NOT_catch: |
+        - Cross-session retention (does the player come back?). Needs LBMOTIV-style telemetry.
+        - Identity confusion between similar hues (e.g. blackhole purple
+          vs laser_fence violet). Needs colorblind-pair eyes or PWUP-010
+          shape-redundancy ship.
+        - First-time-player real signal. Always run discoverability_metrics
+          step_3 once DISC-METRICS-001 lands.
+    cost: "5-7 minutes per run, repeatable."
+    relationship_to_other_protocols:
+      - "Runs AFTER new_powerup_validation_protocol confirms the new powerup registers all 17 channels. The validation protocol is registry-level; this protocol is qualitative-perception-level."
+      - "Runs BEFORE bump. If this protocol fails, fix the registry (per new_powerup_validation_protocol.if_a_channel_fails)."
+      - "Replaces ad-hoc 'I played a round and it seemed fine' boilerplate that historically misses chord channels."
+
+  # Deferred-unblock dependency graph. 9 deferred tickets fall into 3
+  # asset families. When one asset family lands, ALL tickets in that
+  # family ship together — don't trickle-ship within a family because
+  # the 4-phase chord (anticipation/pickup/active/expiry) reads as a
+  # CHORD only when channels fire simultaneously, never staggered.
+  deferred_unblock_dependency_graph:
+    asset_families:
+      audio_19_chimes:
+        unlocks_tickets: [PWUP-002c, PWUP-006, PWUP-015b2]
+        cross_brainstorm_unlocks: [UXBR-031b]
+        required_assets: |
+          - 19 short pickup chimes (~150ms each, one per powerup hue
+            family — flame/ice/squeegee/turret/berserker/bomb/sniper/
+            artillery/bullet_time/wild_west/ghost/ironman/laser/cascade/
+            blackhole/ward/homing/swarm/laser_fence/grace).
+          - 1 short warning tick (~80ms, -3dB vs pickup chord) for
+            PWUP-015b2 expiry warning audio.
+          - Total: 20 audio samples.
+        ship_recipe: |
+          1. Author the 20 samples in /assets/audio/ via the magick-style
+             pipeline (or whatever DAW lands them).
+          2. Reference each in main/scene/util/powerup_palette.lua via a
+             new AUDIO_KEYS table mirroring LANG_KEYS — SOT for audio
+             per powerup.
+          3. Wire sound.play("#chime_<powerup>") into the existing
+             on_powerup_collected branch in player_movement.script
+             (1-line edit per powerup).
+          4. Audio gate: respect PWUP-018 reduced-motion AND a separate
+             settings.is_audio_enabled() flag (TBD — see UXBR audio
+             a11y queue).
+          5. Run all PWUP-002c / 006 / 015b2 acceptance tests in a
+             single pass — chord reads as ONE event when all channels
+             fire same-frame.
+        why_not_trickle: "Pickup audio without warning audio creates a 1-channel chord that breaks the 4-phase audit. Ship together or not at all."
+      sprite_atlas_6_powerups:
+        unlocks_tickets: [PWUP-009, PWUP-010]
+        cross_brainstorm_unlocks: []
+        required_assets: |
+          - 6 missing flipbook sprites: cascade, blackhole, ward, homing,
+            swarm, sniper (currently use placeholders per SPRITE_BY_TYPE
+            in powerup.script:36-56).
+          - 5 outer-ring shape sprites (rays / ring / diamond / star /
+            hex) for colorblind-redundancy badge identity (ICT6 #3).
+          - Optional 19th sprite: dedicated laser_fence flipbook (today
+            it reuses powerup_laser — placeholder is fine but not
+            optimal).
+        ship_recipe: |
+          1. Generate the 11 sprites via the `magick` CLI per memory
+             feedback_magick_sprites.md (keep the command line as a
+             comment near each generated asset).
+          2. Add each to the menu/main atlas; reference via
+             SPRITE_BY_TYPE in powerup.script.
+          3. For PWUP-010 colorblind redundancy: add a SECOND sprite
+             layer to powerup.go (collection.proto edit) — map shape
+             to category (offensive / defensive / utility / ultimate).
+        why_not_trickle: "PWUP-009 + PWUP-010 share the same sprite-pipeline cost; landing them together amortizes the magick + atlas integration overhead."
+      pause_menu_legend_scaffolding:
+        unlocks_tickets: [PWUP-013]
+        cross_brainstorm_unlocks: []
+        required_assets: |
+          - 19 lang descriptions in EN + PT (≈38 strings) — pwup_desc_*
+            keys listed in PWUP-013.lang_keys_needed.
+          - 4x5 grid layout in main/scene/ui/hud.gui pause_root.
+          - Per-tile sprite + label nodes via TYPE_TEMPLATE include
+            (DRY pattern matching the existing strat_panel scaffolding).
+        ship_recipe: |
+          1. Write 38 lang strings in en.lua + ptbr.lua (parity-verify).
+          2. Build the 4x5 grid in pause_root with TYPE_TEMPLATE tiles.
+          3. Wire tap-to-expand panel showing the description per tile.
+        why_not_trickle: "Single-ticket family; ships independently of audio and sprites."
+    sequencing:
+      - "Sprite atlas (6+5 sprites, ~1 week magick work) — UNBLOCKS THE MOST tickets PER asset"
+      - "Audio 19+1 chimes (audio author needed, ~2 weeks) — UNBLOCKS CROSS-BRAINSTORM UXBR-031b in the same ship"
+      - "Pause-menu legend — UNBLOCKS 1 ticket but is a self-contained ship; can happen any time"
+    blocker_owner: "Asset authoring is OUT OF SCOPE for this code-only brainstorm. Open a tracking entry in LLM_BRAIN/ui_ux_brainstorm.yaml under the audio + sprite asset queues; this brainstorm CITES that work but doesn't drive it."
+
+  # outcome_metric measurement loop. problem_statement sets a target of
+  # "first-time-player pickup rate >= 80% within first 30s". This block
+  # connects that target to the actually-shipped telemetry path so the
+  # loop CLOSES — design intent → ship → measure → re-tier. Without this,
+  # outcome_metric stays aspirational forever.
+  discoverability_metrics:
+    target_metric: "first-time-player pickup rate >= 80% within first 30s (from problem_statement.outcome_metric)"
+    measurement_path:
+      step_1_emit:
+        ticket: PWUP-005
+        status: shipped
+        event: "powerup_pickup + powerup_expired"
+        attribution_fix: "id 308 POWERUP-NAME-BY-HASH lookup so pickup events carry the powerup name as a string instead of hash userdata"
+      step_2_aggregate:
+        endpoint: "/balance/powerups (vote_distribution[].pickup_rate_offered)"
+        status: shipped (id 325 POWERUP-TEL-001)
+        what_it_returns: "pickups / (pickups + expirations) per powerup over the requested window"
+        per_powerup_rate: "vote_distribution[].pickup_rate_offered — float in [0,1] or null when offers=0"
+      step_3_filter_to_first_time_players:
+        status: BLOCKED
+        blocker: "Server has no first_time_player flag on telemetry rows. /telemetry stores session_id + device_id but doesn't tag the first run per device."
+        unblock_path: "Add a 'first_run_per_device' computed column or query in server.js: SELECT MIN(ts) AS first_run_ts FROM events GROUP BY device_id; JOIN against powerup_pickups WHERE event.ts BETWEEN first_run_ts AND first_run_ts + 30. Adds ~30 LOC to server.js, no schema change."
+        ticket_needed: "DISC-METRICS-001 (new) — server query for first-30s pickup rate per first-time device"
+      step_4_compute_target_pass_fail:
+        formula: "first_30s_pickup_rate = (pickups within first 30s of first device run) / (qualifying first device runs)"
+        pass_threshold: ">= 0.80 → outcome_target met; current discoverability stack is sufficient"
+        fail_action: |
+          If <0.80 after 30 days of data:
+            - Re-open the highest-leverage deferred ticket (PWUP-009 sprite gaps OR PWUP-002c audio chord)
+            - Audit which discoverability channel is failing per battle_tests entry
+            - Consider tightening PWUP-004b first-pickup banner timing or copy
+    invariants:
+      - "This is a FIRST-TIME-PLAYER metric. Re-pickup rate by repeat players is uninformative for discoverability (they already discovered powerups). Filter rigorously on first_run_per_device."
+      - "The 30s window is from problem_statement. If a future pass redefines the window, edit problem_statement.outcome_metric FIRST, then refresh this block."
+      - "pickup_rate_offered (server-side aggregation in id 325) is the right denominator. Don't fall back to pickups/runs — that's confounded by spawn cadence."
+    closure_condition: "This brainstorm reaches 'mission accomplished' state when measurement_path step 4 confirms >= 0.80. At that point the entire PWUP backlog can be re-tiered as polish vs essential — anything remaining is gold-plating."
+
+  # Recurring protocol: every new powerup is an integration test for the
+  # discoverability stack. Run this checklist BEFORE declaring the powerup
+  # shipped — if any item fails, the powerup ships incomplete and the
+  # corresponding PWUP ticket needs to be reopened (not a workaround on
+  # the new powerup).
+  new_powerup_validation_protocol:
+    when_to_run: "After the new powerup's M.activate/M.tick/M.deactivate handler lands AND POWERUP_POOL is wired AND palette+lang entries exist. BEFORE the version bump."
+    why_it_works: "The 17 shipped PWUP tickets all read from registries (palette.BURST_COLORS, palette.LANG_KEYS, powerup_timer_bar registry, state.first_pickup_done, settings.is_reduced_motion). A new powerup that registers correctly gets all 17 channels for free. If a channel is missing, ONE of the registries is incomplete — fix the registry, not the powerup."
+    checklist:
+      identity_channels:
+        - "[ ] palette.BURST_COLORS[hash('<name>')] has a unique RGB (not duplicating any existing entry)"
+        - "[ ] palette.LANG_KEYS[hash('<name>')] points at 'powerup_<name>'"
+        - "[ ] en.lua + ptbr.lua have the powerup_<name> key (parity-verified via the CLAUDE.md diff command)"
+        - "[ ] powerup.script SPRITE_BY_TYPE has a row (placeholder allowed; see PWUP-009 deferral)"
+      spawn_channels:
+        - "[ ] PWUP-001 spawn chord fires (powerup.script SPAWN_OVERSHOOT_DUR + visual_fx.spawn ray-burst auto-apply via init())"
+        - "[ ] PWUP-007 pre-spawn telegraph fires (powerup.script telegraph_ring built in init() with palette.color)"
+        - "[ ] PWUP-008 magnetic proximity glow fires (pulse amplitude doubles within MAGNETIC_DIST)"
+      pickup_channels:
+        - "[ ] PWUP-002a pickup burst fires with the identity hue (visual_fx.PICKUP_OPTS via palette.color)"
+        - "[ ] PWUP-002b floating '+POWERNAME' text rises (player_movement.spawn_pickup_text reads palette.LANG_KEYS → lang.t)"
+        - "[ ] PWUP-004a first-pickup-of-run boost fires (1.4× scale + PICKUP_BURST_FIRST opts) when state.first_pickup_done was false"
+        - "[ ] PWUP-004b first-pickup banner 'POWER UP!' fires once (state.first_pickup_done latch)"
+        - "[ ] PWUP-011 re-pickup flash fires distinctly (PICKUP_BURST_REPEAT opts) when same-type picked within RE_PICKUP_WINDOW"
+        - "[ ] PWUP-017 combo banner fires when 2nd pickup of any kind lands within COMBO_WINDOW"
+      active_state_channels:
+        - "[ ] timer_bar registry has a row { timer_key, total, color_key = hash('<name>') } if the powerup is timed"
+        - "[ ] PWUP-003a HUD label appears above the bar (palette.LANG_KEYS resolved via color_key)"
+        - "[ ] PWUP-003b HUD icon glyph appears in the inset zone (filled square in identity color)"
+        - "[ ] PWUP-014 active stack: pick_all_active picks the row up when multiple powerups are active"
+      warning_channels:
+        - "[ ] PWUP-015a player-tint pingpong fires near expiry — REQUIRED ONLY if the powerup is player-side timed (LASER_OPTS/IRONMAN_OPTS shape). Spawner-side timers (blackhole/swarm/grace/laser_fence) intentionally skip this; HUD bar pulse (PWUP-015b1) covers the warn channel."
+        - "[ ] PWUP-015b1 HUD bar pulse fires near expiry (warning_alpha_mult identity-agnostic)"
+      a11y_channels:
+        - "[ ] PWUP-018 reduced-motion: pickup still produces a clear signal across all channels at lower intensity (settings.is_reduced_motion gate)"
+    record_the_result: "Append a battle_tests entry below with the new powerup's name, log id, tickets_auto_satisfied list, tickets_required_zero_changes count, and any observation notes."
+    if_a_channel_fails:
+      - "DO NOT add a special case to the new powerup's handler. The registries are the SOT — fix them, not the consumer."
+      - "If a registry doesn't yet have the right shape for the new powerup (e.g. a new kind of timing), that's a brainstorm-level question. Open a sub-ticket under the affected PWUP entry; do not paper over with inline conditionals in the new handler."
+      - "If a channel is intentionally N/A (laser_fence's PWUP-015a is the canonical example — spawner-side timer, no player-side warn), document the rationale in the battle_test entry. N/A is fine; silent skip is not."
+
+  # Battle-test record: when a NEW powerup arrives, do the shipped tickets
+  # still cover it without modification? Each new powerup is an integration
+  # test for the discoverability stack.
+  battle_tests:
+    - powerup: laser_fence
+      arrived_in_log: 326
+      tickets_auto_satisfied:
+        - PWUP-001         # spawn chord — powerup.script's SPAWN_OVERSHOOT_DUR + SPAWN_BURST_OPTS auto-apply to any new powerup_type
+        - PWUP-002a        # pickup burst — visual_fx.PICKUP_OPTS routed through palette.color(hash("laser_fence")) on collection
+        - PWUP-002b        # floating "+POWERNAME" text — palette.LANG_KEYS gained laser_fence entry; spawn_pickup_text reads it
+        - PWUP-003a        # HUD label — same palette.LANG_KEYS source feeds powerup_timer_bar.M.draw label
+        - PWUP-003b        # icon glyph — row.color from timer_bar registry drives the filled square
+        - PWUP-004a        # first-pickup boost — generic state.first_pickup_done latch + PICKUP_BURST_FIRST opts
+        - PWUP-004b        # first-pickup banner — show_banner(pwup_first_hint, color) reads identity hue from palette
+        - PWUP-008         # magnetic glow — powerup.script per-frame distance check is per-instance, not per-type
+        - PWUP-011         # re-pickup flash — state.last_pickup_t map keyed by type, lazy-init covers any new key
+        - PWUP-014         # active stack — pick_all_active iterates state for any registered timer_key
+        - PWUP-015a        # expiry warning tint pingpong — N/A (laser_fence has spawner-side timer; player-side has no maybe_warn hookup)
+        - PWUP-015b1       # HUD bar pulse warning — warning_alpha_mult is identity-agnostic
+        - PWUP-017         # combo celebration — pwup_combo_double banner fires on any 2nd pickup within window
+        - PWUP-018         # reduced-motion fallback — settings.is_reduced_motion gate is per-instance, not per-type
+      tickets_required_zero_changes: 14
+      observation: |
+        14 of 17 shipped tickets covered laser_fence with ZERO code edits.
+        Three apparent gaps were intentional design decisions, not regressions:
+          (a) PWUP-015a player-side warn: laser_fence's timer lives in the
+              spawner (mirror pattern from blackhole/swarm/grace). Player-side
+              maybe_warn_powerup is not wired because there's no state.fence_*
+              warn flag. This matches the blackhole/swarm/grace convention
+              and is consistent with the registry's mirror_keys mechanism.
+          (b) PWUP-009 placeholder sprite: laser_fence reuses the existing
+              powerup_laser sprite (same placeholder pattern as ward/homing/
+              swarm/blackhole/cascade/sniper). Closes naturally when PWUP-009
+              lands new atlases.
+          (c) PWUP-002c per-powerup audio: deferred bundle with PWUP-006.
+              Same status as the other 17 powerups.
+      ship_validation: "This is the strongest signal the discoverability infrastructure is durable: NEW powerup ships through the existing stack as a registry-only addition (palette + lang + POWERUP_POOL + handler). Zero discoverability ticket reopened. The registry-driven design pays for itself."
+
+tier_legend:
+  s_plus: "Foundational. First frame the player sees of 'powerups are a thing.'"
+  s:      "High-leverage feedback that compounds with S+ work."
+  a_plus: "Per-powerup polish (sprite gaps, identity, colorblind redundancy)."
+  a:      "Optional discoverability (legend, hint, edge arrow)."
+  b:      "Nice-to-have polish."
+  c:      "Deferred / blocked / future."
+
+# Each principle is referenced by ticket.driver_principles[*].
+principles_applied:
+  - id: signifier
+    source: "Norman (book_knowledge_base tier_s_plus)"
+    rule: "A perceivable signal must communicate where & how to act."
+    application: "Powerup must have icon + label + color, never sprite alone."
+  - id: chord
+    source: "uiux_defold powerup_lifecycle.pickup.chord"
+    rule: "Visual + motion + audio fire SIMULTANEOUSLY, never staggered."
+    application: "Spawn AND pickup AND expiry each fire a 3-channel chord."
+  - id: peak_end
+    source: "Kahneman / Yablonski (book_knowledge_base)"
+    rule: "First-pickup must be deliberately stronger than later pickups."
+    application: "First powerup of the run gets boosted chord + ephemeral hint."
+  - id: anticipation
+    source: "Schell (book_knowledge_base tier_s_plus)"
+    rule: "~80-120ms cue BEFORE the major state change so it reads."
+    application: "Pre-spawn telegraph + spawn scale-ramp 0.97 -> 1.0 inset."
+  - id: color_plus_shape
+    source: "ict6 five_things_to_internalize #3"
+    rule: "Color alone fails for ~8% of male players; pair hue with shape."
+    application: "Each powerup hue paired with unique badge shape."
+  - id: information_scent
+    source: "Pirolli (v3_1 attention_and_visual_hierarchy)"
+    rule: "Spatial trail from avatar -> powerup must exist."
+    application: "Magnetic proximity glow + faint trail particle."
+  - id: learn_through_play
+    source: "Krug + Schell + uiux_defold anti_patterns.tutorial_hell"
+    rule: "No modal text tutorials. In-world cues, <=5-word ephemeral hints."
+    application: "First-pickup banner + 8s-no-pickup banner. Both auto-dismiss."
+  - id: justified_timing
+    source: "ict6 craft_standard"
+    rule: "Every duration justified (150 / 200 / 300ms standard, never default)."
+    application: "Every animation in a ticket cites its target duration + why."
+
+tickets:
+
+  # ============================================================
+  # TIER S+  -- Make powerups visible at all
+  # ============================================================
+
+  - id: PWUP-001
+    title: Spawn chord (visual + motion nucleus)
+    tier: s_plus
+    status: shipped
+    shipped_at: 2026-05-05
+    driver_principles: [signifier, chord, anticipation, justified_timing]
+    problem: >-
+      Powerups materialize silently with only a steady 6Hz scale pulse.
+      First-time players literally do not notice them appear.
+    shipped_implementation: |
+      - 250ms scale-overshoot 0 -> 1.15 -> 1.0 (two-segment linear curve, peak at 60%) replaces silent appearance.
+      - 12-ray radial burst in identity hue at spawn position, max_age 0.35s, travel 45px, alpha_max 0.85.
+      - Reduced-motion users (PWUP-018 gate) skip the overshoot but still get the burst signal.
+      - Files: main/scene/powerup/powerup.script -- new SPAWN_OVERSHOOT_DUR / SPAWN_PEAK_T / SPAWN_PEAK_SCALE / SPAWN_BURST_OPTS constants; new spawn_scale() helper; init() emits the burst via visual_fx.spawn; update() runs spawn_scale() for first 250ms then falls through to idle pulse.
+      - on_message(set_type) re-emits a fresh burst in the new identity hue (covers spawner's set_type-after-create pattern at spawner.script:517).
+    audio_half_status: >-
+      Deferred to PWUP-006 -- requires 19 short audio samples (one per powerup
+      type). Visual+motion chord is fully readable without audio for sighted
+      players; muted-audio players will need PWUP-006 for full chord coverage.
+    done_when: >-
+      Fresh build, fresh save: a player who has never seen the game
+      reports they noticed something appear, unprompted, on first spawn.
+    references: [PWUP-002, PWUP-007, PWUP-018, UXBR-031]
+
+  - id: PWUP-002a
+    title: Pickup burst upgrade (visual nucleus)
+    tier: s_plus
+    status: shipped
+    shipped_at: 2026-05-05
+    split_parent: PWUP-002
+    driver_principles: [chord, signifier, justified_timing]
+    problem: >-
+      Existing pickup is a 7-frame whisper -- 0.12s 8-ray particle plus
+      a brief player scale-pop. The visual half can be upgraded today;
+      audio + floating text need new assets (PWUP-002b).
+    shipped_implementation: |
+      - Replaced the 8-ray / 0.12s burst with a 12-ray / 0.25s burst via override on visual_fx.PICKUP_OPTS (no module mutation -- per-call override stays cheap).
+      - Three opts profiles in player_movement.script: PICKUP_BURST_UPGRADED (every pickup), PICKUP_BURST_FIRST (first-pickup peak-end -- consumed by PWUP-004a), PICKUP_BURST_REPEAT (re-pickup -- consumed by PWUP-011).
+      - Player scale-pop kept at 0.18s (1.2x peak) but PWUP-004a may swap to 1.4x for the first pickup of the run.
+    references: [PWUP-002b, PWUP-004a, PWUP-011, PWUP-018]
+
+  - id: PWUP-002b
+    title: Pickup floating "+POWERNAME" text
+    tier: s_plus
+    status: shipped
+    shipped_at: 2026-05-05
+    split_parent: PWUP-002
+    driver_principles: [signifier, chord]
+    problem: >-
+      Pickup needed a verbal cue answering "what did I just collect?"
+      The HUD timer bar bottom would eventually carry it (PWUP-003a) but
+      the player's eye is on the player ship at pickup, not at the HUD.
+    shipped_implementation: |
+      - state.pickup_texts queue ticked in update via tick_pickup_texts(dt). Each entry: { text, x, y, age, max_age, color }.
+      - spawn_pickup_text(powerup_type) lazy-inits the queue, reads palette.lang_key + lang.t, and pushes a "+POWERNAME" entry above player center.
+      - Text rises PICKUP_TEXT_RISE_PX (28px) over PICKUP_TEXT_DUR (0.40s) with linear alpha fade. Identity color carries category recognition.
+      - Renders via msg.post('@render:', 'draw_text', ...) -- same channel debug_draw_player_coords already proves works from this script. No new gui label node needed.
+      - Berserker also gets the text (the dramatic activation animation reads through "+RAGE" cleanly).
+    consolidation: >-
+      LABEL_KEYS local table in powerup.script (lines 14-34) extracted to
+      powerup_palette.LANG_KEYS so the powerup sprite label, the floating
+      pickup text, and the HUD bar label (PWUP-003a) all read from one map.
+      Closes a 3-site DRY violation that would have surfaced on the next
+      lang rename.
+    references: [PWUP-002a, PWUP-002c, PWUP-003a, UXBR-031]
+
+  - id: PWUP-002c
+    title: Pickup chord audio (per-powerup chime)
+    tier: s_plus
+    status: deferred
+    split_parent: PWUP-002
+    blocker: >-
+      Audio sample asset (~150ms chime) needs authoring. No code blocker
+      -- visual_fx.spawn scaffolding from PWUP-002a accepts an override
+      so adding sound.play(...) at on_powerup_collected is a single line
+      per powerup once assets exist. Bundle with PWUP-006 per-powerup audio.
+    references: [PWUP-002a, PWUP-002b, PWUP-006, UXBR-031]
+
+  - id: PWUP-003a
+    title: HUD timer bar text label
+    tier: s_plus
+    status: shipped
+    shipped_at: 2026-05-05
+    split_parent: PWUP-003
+    driver_principles: [signifier]
+    problem: >-
+      The bottom-edge timer bar was an unlabeled colored fill; the player
+      could not tell what powerup they have without memorizing the palette.
+      Initially deferred on a presumed gui-edit blocker -- Sprint 2 audit
+      found msg.post('@render:', 'draw_text', ...) works fine from the
+      pure-lua module (player_movement debug_draw_player_coords proves it),
+      so the LABEL half ships now without any gui edit.
+    shipped_implementation: |
+      - powerup_timer_bar.M.pick_urgent now returns lang_key resolved via palette.lang_key(entry.color_key) -- color_key IS the powerup-type hash, so the same hash drives the LANG_KEYS map; no registry change needed.
+      - powerup_timer_bar.M.draw renders the label text via two msg.post draw_text messages: one above the bottom bar (TIMER_BAR_Y + TIMER_BAR_HEIGHT + LABEL_GAP_PX), one below the top bar mirror. Identity color carries category, lang text answers "what is this exactly?"
+      - Skipped silently for entries without a lang key (e.g., grace -- charge-style identity, no player-facing label).
+    references: [PWUP-003b, PWUP-014, UXBR-013]
+
+  - id: PWUP-003b
+    title: HUD timer bar identity icon
+    tier: s_plus
+    status: shipped
+    shipped_at: 2026-05-05
+    split_parent: PWUP-003
+    driver_principles: [signifier, color_plus_shape]
+    problem: >-
+      The HUD bar lacked a peripheral identity cue when the player's eye
+      was on the action, not the HUD. Originally deferred behind a
+      sprite-atlas blocker -- sidestepped by drawing a filled identity-color
+      square via the same draw_horizontal_bar primitive (no atlas needed).
+    shipped_implementation: |
+      - ICON_SIZE_PX = TIMER_BAR_HEIGHT (8px) + ICON_X_LEFT/ICON_X_RIGHT layout constants. Icon sits in the inset zone before TIMER_BAR_MARGIN so the bar's full width and PWUP-003a label position stay unchanged.
+      - draw_row() draws the icon glyph after the bar via the existing draw_horizontal_bar primitive (DRY: bar + icon share one drawing call).
+      - Icon pulses in phase with the bar fill via warning_alpha_mult so warning state reads off both surfaces synchronously (single urgency event, not two flashing things).
+      - Drawn even when fill_w <= 1 so the identity cue persists until the bar fully drains.
+    future_pass: >-
+      When PWUP-009/010 sprite atlases land, the data path (row.color)
+      already feeds the icon; swapping the filled-square draw for a
+      sprite blit is a one-line change. row.color stays as the SOT.
+    references: [PWUP-003a, PWUP-009, PWUP-010, PWUP-014]
+
+  - id: PWUP-004a
+    title: First-pickup boosted chord (visual nucleus)
+    tier: s_plus
+    status: shipped
+    shipped_at: 2026-05-05
+    split_parent: PWUP-004
+    driver_principles: [peak_end, learn_through_play]
+    problem: >-
+      First pickup of a run was identical to subsequent pickups, missing
+      the teaching moment. Visual boost is shippable today; the banner
+      half is split into PWUP-004b (needs hud.gui banner element).
+    shipped_implementation: |
+      - state.first_pickup_done flag (lazy-init, reset by default_state() on every restart).
+      - First pickup of run gets 1.4x scale overshoot (vs 1.2x routine) AND PICKUP_BURST_FIRST opts (16 rays, 0.30s, travel 45px) -- bigger across both feedback channels.
+      - Berserker continues to skip the burst (its existing dramatic activation animation is the canonical teaching moment for that powerup).
+    references: [PWUP-002a, PWUP-004b, PWUP-018]
+
+  - id: PWUP-004b
+    title: First-pickup hint banner ("POWER UP!")
+    tier: s_plus
+    status: shipped
+    shipped_at: 2026-05-05
+    split_parent: PWUP-004
+    driver_principles: [peak_end, learn_through_play]
+    problem: >-
+      First pickup needed a verbal teaching cue beyond the boosted chord
+      (PWUP-004a). Originally deferred on a presumed hud.gui blocker --
+      Sprint 3 reused the draw_text channel proven by PWUP-002b/003a so
+      no gui edit was needed.
+    shipped_implementation: |
+      - lang keys: pwup_first_hint = "POWER UP!" (en) / "PODER ATIVADO!" (pt-br).
+      - banner state queue (state.banners) ticked in update via tick_banners(dt); each entry { text, age, max_age, color } rendered top-center via msg.post draw_text with linear alpha fade.
+      - show_banner(lang_key, dur, color) helper used by 004b + 012 + 017; identity color tied to the powerup just collected (visual cue chains back to the pickup).
+      - Anti-pattern fence respected: render-message text NEVER blocks input -- on_input still flows through unchanged.
+    lang_keys_added: [pwup_first_hint]
+    references: [PWUP-004a, PWUP-012, PWUP-017]
+
+  # ============================================================
+  # TIER S  -- Compounding feedback
+  # ============================================================
+
+  - id: PWUP-005
+    title: Idle / expiry telemetry
+    tier: s
+    status: shipped
+    shipped_at: 2026-05-05
+    driver_principles: []
+    problem: >-
+      We tracked successful pickups but never emitted a miss event, so we
+      could not measure whether any of PWUP-001..004 actually fixed the
+      problem.
+    shipped_implementation: |
+      - telemetry.lua: new M.send_powerup_expired(powerup_kind, time_alive_when_expired) routed through wrap_event('powerup_expired', ...) so the event envelope stays unified with pickup/death.
+      - powerup.script: self.collected flag set in collision_response path; the expired branch in update() fires the event ONLY when collected == false -- a pickup never accidentally double-counts as a miss.
+      - score_at_expiry NOT plumbed (would require run_meta channel from spawner -> powerup); time_alive only is sufficient for pickup_rate computation.
+    server_side_followup: >-
+      Server's /telemetry endpoint already accepts arbitrary event names and
+      stores the body. To compute pickup_rate, add an aggregation query:
+        SELECT powerup, count_if(event='powerup_pickup'), count_if(event='powerup_expired'), ratio
+      No schema change required; out of scope for this client-side ticket.
+    done_when: >-
+      One representative session emits both pickup and expired events
+      and the server can compute pickup_rate from the join.
+    references: [UXBR-003]
+
+  - id: PWUP-006
+    title: Per-powerup pickup chord (audio)
+    tier: s
+    status: deferred
+    blocker: >-
+      Requires authoring 19 short audio samples (~150ms each). No code
+      blocker -- visual_fx.spawn scaffolding from PWUP-002a accepts an
+      override per call so adding a sound.play("#chime_<powerup>", ...)
+      branch in on_powerup_collected is a one-line edit per powerup once
+      assets exist. Splittable per-powerup like UXBR-031.
+    proposed: |
+      - Author 19 short audio samples (~150ms each).
+      - Splittable per-powerup ticket (split-don't-defer pattern from UXBR-031).
+      - Reuses PWUP-002a burst scaffolding.
+    references: [PWUP-002a, PWUP-002b, UXBR-031]
+
+  - id: PWUP-007
+    title: Pre-spawn telegraph (200ms ring before sprite reveal)
+    tier: s
+    status: shipped
+    shipped_at: 2026-05-05
+    driver_principles: [anticipation, information_scent]
+    problem: >-
+      Powerup popped into existence with no warning. PWUP-001's 250ms
+      scale-overshoot is the entry animation but the player still doesn't
+      see the powerup BEFORE it appears -- no anticipation lead-in.
+    shipped_implementation: |
+      - powerup.script init() holds the sprite invisible (tint alpha 0) for TELEGRAPH_DUR (0.20s) and constructs a visual_fx ring (16 segments, 38px max radius, 0.70 max alpha) in identity hue.
+      - update() ticks the ring (visual_fx.tick_ring) and holds scale at 0 during the window. When telegraph_t reaches TELEGRAPH_DUR, sprite tint is restored to white and the spawn-overshoot from PWUP-001 takes over for the actual reveal.
+      - on_message(set_type) re-arms the telegraph with the corrected identity hue (spawner sends set_type one frame after factory.create, which would otherwise reset apply_type's white tint mid-window).
+      - Reduced-motion users (PWUP-018 gate) skip the telegraph entirely; sprite reveals immediately so they retain awareness via the existing burst.
+    rejected_alternative: |
+      Restructuring spawner.script:510 spawn_powerup() to render a marker
+      first and defer factory.create by 200ms was the originally-imagined
+      approach. Doing the telegraph INSIDE powerup.script keeps the change
+      bounded (one file, no spawn-cadence change) and reuses visual_fx
+      primitives instead of building parallel infrastructure on the spawner.
+    references: [PWUP-001, PWUP-018]
+
+  - id: PWUP-008
+    title: Magnetic proximity glow
+    tier: s
+    status: shipped
+    shipped_at: 2026-05-05
+    driver_principles: [information_scent, signifier]
+    problem: >-
+      No spatial cue told the player they can collect by getting close.
+    shipped_implementation: |
+      - powerup.script: pulse_scale() now takes an amplitude argument; update() picks IDLE_AMPLITUDE (0.10) by default and MAGNETIC_AMPLITUDE (0.20) when player is within MAGNETIC_DIST (90px) of the powerup.
+      - get_player_pos() helper wraps go.get_position("/player") in pcall so a missing /player (between scenes / restart) doesn't crash.
+      - Per-frame O(1) distance check (one vmath.length per powerup per frame); 4 simultaneous powerups remain cheap.
+    trail_particle_status: >-
+      Faint trail particle from powerup -> player NOT yet implemented.
+      Pulse amplitude doubling alone covers the 'powerup responds to
+      approach' signal; trail is additive polish that can land in a
+      follow-up if playtest confirms the amplitude swap is too subtle.
+    done_when: >-
+      As the player approaches a powerup, the powerup visibly responds
+      (gets brighter / leaves trail toward player) before pickup.
+
+  # ============================================================
+  # TIER A+  -- Identity polish
+  # ============================================================
+
+  - id: PWUP-009
+    title: Fill placeholder sprite gaps
+    tier: a_plus
+    status: deferred
+    blocker: >-
+      Requires authoring 6+ new flipbook sprites (cascade, blackhole, ward,
+      homing, swarm, sniper). Per memory feedback_magick_sprites.md the
+      command-line `magick` pipeline can generate these but each needs
+      design intent + atlas integration. No code blocker; pure asset work.
+    proposed: |
+      - Generate distinct flipbook sprites per missing powerup using `magick` (per memory feedback_magick_sprites.md).
+      - Save command line as a comment near each generated asset.
+    evidence: "main/scene/powerup/powerup.script:36-56 SPRITE_BY_TYPE"
+    done_when: >-
+      Every powerup in SPRITE_BY_TYPE points to a unique flipbook.
+
+  - id: PWUP-010
+    title: Badge shape identity (colorblind redundancy)
+    tier: a_plus
+    status: deferred
+    blocker: >-
+      Requires authoring 5 distinct outer-ring shape sprites (rays / ring /
+      diamond / star / hex) AND adding a second sprite child to the powerup
+      go (collection.proto edit). Asset + go-file blocker, no code blocker.
+      Pairs naturally with PWUP-009.
+    proposed: |
+      - Add a second sprite layer to the powerup go -- outer-ring shape (rays / ring / diamond / star / hex).
+      - Map shape -> powerup category (offensive / defensive / utility / ultimate).
+      - Identity survives grayscale.
+    evidence: "ICT6 five_things_to_internalize #3"
+    done_when: >-
+      A grayscale screenshot still allows identifying powerup category
+      from shape alone.
+    references: [PWUP-009]
+
+  - id: PWUP-011
+    title: Re-pickup flash
+    tier: a_plus
+    status: shipped
+    shipped_at: 2026-05-05
+    driver_principles: [chord]
+    problem: >-
+      Re-collecting an active powerup silently extended duration -- the
+      player thought the pickup did nothing.
+    shipped_implementation: |
+      - state.last_pickup_t per-type map (lazy-init) records os.time() of last pickup; same-type pickup within RE_PICKUP_WINDOW (16s, > longest powerup duration) is treated as a refresh.
+      - Re-pickup branch picks PICKUP_BURST_REPEAT opts (8 rays, 0.15s, alpha 0.55) -- visibly lighter than the routine 12-ray / 0.25s burst, so refresh feels different from first acquisition.
+      - First-pickup-of-run branch (PWUP-004a) takes precedence over re-pickup when both flags would trigger (defensive ordering: is_repickup then is_first_pickup overrides).
+    done_when: >-
+      Re-pickup is visibly distinct from first-pickup but still produces
+      a confirmation flash.
+
+  # ============================================================
+  # TIER A  -- Optional discoverability
+  # ============================================================
+
+  - id: PWUP-012
+    title: No-pickup hint banner ("GRAB THE POWERUPS!")
+    tier: a
+    status: shipped
+    shipped_at: 2026-05-05
+    driver_principles: [learn_through_play, signifier]
+    problem: >-
+      A player who never approached a powerup got no in-context teaching.
+      Originally deferred bundled with PWUP-004b's banner blocker; same
+      Sprint 3 banner infrastructure unblocks both.
+    shipped_implementation: |
+      - state.no_pickup_hint_t accumulator ticked in update while alive AND not state.first_pickup_done AND not state.no_pickup_hint_shown latch; at NO_PICKUP_HINT_T (8.0s) fires the banner once and sets the latch.
+      - Latch resets on default_state() so a restart clears it.
+      - Coarse heuristic: spawn cadence (first powerup at 1.5s, then 3-6s buckets) virtually guarantees a powerup is on screen by 8s; false-positive only when spawner is starved or all powerups expired uncollected -- which IS the failure mode the hint targets, so the false-positive is actually the right behavior.
+      - lang keys: pwup_collect_hint = "GRAB THE POWERUPS!" (en) / "PEGUE OS PODERES!" (pt-br); shorter than the original brainstorm draft to fit the default font width.
+    done_when: >-
+      A test run that ignores all powerups for 8s shows the banner exactly
+      once, and the banner does not block movement.
+    lang_keys_added: [pwup_collect_hint]
+    references: [PWUP-004b, UXBR-036]
+
+  - id: PWUP-013
+    title: Pause-menu powerup legend
+    tier: a
+    status: deferred
+    blocker: >-
+      Largest deferred ticket: needs 19 lang descriptions in EN + PT
+      (~38 strings), 4x5 grid scaffolding in main/scene/ui/hud.gui under
+      pause_root, tap-to-expand panel, and per-tile sprite + label nodes
+      with TYPE_TEMPLATE include. Pause UI rework class. Not blocking
+      core discoverability since first-pickup peak-end (PWUP-004) +
+      pickup chord (PWUP-002) cover the awareness gap.
+    proposed: |
+      - 4x5 grid in pause_root showing all 19 powerups (icon + name).
+      - Tap a tile -> brief description (lang key per powerup `pwup_desc_*`).
+      - Optional curiosity loop, not required for awareness.
+    evidence: "main/scene/ui/hud.gui pause_root"
+    done_when: >-
+      Pause menu shows 19 tiles; tapping one expands a description.
+    lang_keys_needed:
+      - pwup_desc_flame
+      - pwup_desc_ice
+      - pwup_desc_squeegee
+      - pwup_desc_turret
+      - pwup_desc_berserker
+      - pwup_desc_bomb
+      - pwup_desc_sniper
+      - pwup_desc_artillery
+      - pwup_desc_bullet_time
+      - pwup_desc_wild_west
+      - pwup_desc_ghost
+      - pwup_desc_ironman
+      - pwup_desc_laser
+      - pwup_desc_cascade
+      - pwup_desc_blackhole
+      - pwup_desc_ward
+      - pwup_desc_homing
+      - pwup_desc_swarm
+      - pwup_desc_grace
+
+  - id: PWUP-014
+    title: Active stack visibility
+    tier: a
+    status: shipped
+    shipped_at: 2026-05-05
+    driver_principles: [signifier]
+    problem: >-
+      With multiple powerups active, only the most-urgent timer was shown.
+      Other active powerups became invisible. Originally deferred behind
+      PWUP-003 label scaffolding -- PWUP-003a shipped in Sprint 2 so the
+      blocker dissolved.
+    shipped_implementation: |
+      - New M.pick_all_active(state) returns sorted urgency-ascending list of every active row { remaining, total, color, lang_key }. M.pick_urgent kept as a backward-compat wrapper (returns rows[1]).
+      - M.draw stacks bottom rows: row 0 at TIMER_BAR_Y (existing position), rows 1..N-1 above with STACK_GAP_PX (2px) between bar tops. Cap MAX_STACK_ROWS = 3 so a 5-active scenario doesn't crowd the bottom edge.
+      - Lang label appears on urgent-most row only (label per stacked row would consume excessive vertical real estate during gameplay focus); secondary rows are color-coded.
+      - Top mirror always renders urgent-most ONLY -- glance-up cue stays at-a-glance summary, not a full status panel.
+      - draw_row() helper extracted; current single-active call path renders identically to pre-Sprint-3 behavior (regression-safe).
+    references: [PWUP-003a, UXBR-032]
+
+  - id: PWUP-015a
+    title: Expiry warning -- player tint pingpong
+    tier: a
+    status: shipped
+    shipped_at: 2026-05-05
+    split_parent: PWUP-015
+    driver_principles: [chord, justified_timing]
+    problem: >-
+      Player tint pingpong on expiry warning was claimed missing in the
+      brainstorm. Sprint-1 audit found it ALREADY SHIPPED via existing
+      maybe_warn_powerup() infrastructure -- this entry documents the
+      evidence so future audits don't re-flag it.
+    shipped_implementation: |
+      - main/scene/player/player_movement.script:162 maybe_warn_powerup() calls sprite_tint.warning_pulse() when state[warned_key] is false AND timer <= POWERUP_WARN_TIME (1.5s).
+      - Wired as on_warn callback for every timed_effect at lines 416, 424, 436, 452, plus turret tick (267) and flame tick (493).
+      - POWERUP_WARN_TIME = 1.5 matches the 1.5s window the brainstorm specified.
+    evidence: "main/scene/player/player_movement.script:162-167 (warning_pulse), :37 (POWERUP_WARN_TIME=1.5)"
+    references: [PWUP-015b]
+
+  - id: PWUP-015b1
+    title: Expiry warning -- HUD bar pulse (visual half)
+    tier: a
+    status: shipped
+    shipped_at: 2026-05-05
+    split_parent: PWUP-015b
+    driver_principles: [chord, justified_timing]
+    problem: >-
+      Active powerup bar gave no visual urgency cue in its last 1.5s.
+      Originally a-half deferred behind 'powerup_timer_bar refactor' --
+      Sprint 4's PWUP-014 refactor made the row state visible to the
+      draw stage so the pulse needed only an alpha modulator.
+    shipped_implementation: |
+      - Module-local _pulse_clock accumulator ticked in M.tick_mirrored (free-running so all rows in warning state pulse in phase -- synchronized urgency reads as one event, not N independent flashes).
+      - warning_alpha_mult(remaining) returns 1.0 above POWERUP_WARN_TIME (1.5s, mirrors player_movement.script:37) and a sin-modulated [PULSE_ALPHA_MIN 0.45, PULSE_ALPHA_MAX 1.00] at PULSE_HZ (3Hz) below.
+      - Bar never disappears entirely (alpha bounded to >= 0.45) so the player still reads the fill width.
+      - BAL-005 hit-flash takes precedence over the pulse: flash conveys an active loss event, pulse is the ambient warning state. No double-modulation.
+    references: [PWUP-015a, PWUP-015b2, PWUP-014]
+
+  - id: PWUP-015b2
+    title: Expiry warning -- audio tick (audio half)
+    tier: a
+    status: deferred
+    split_parent: PWUP-015b
+    blocker: >-
+      Needs an audio asset (~80ms tick at -3 dB vs the pickup chord) that
+      fires once when remaining crosses POWERUP_WARN_TIME. Bundles with
+      PWUP-002c / 006 / 015b2 audio asset sprint -- the playback wire is
+      a 1-line sound.play() in maybe_warn_powerup once assets exist.
+    references: [PWUP-015a, PWUP-015b1, PWUP-006]
+
+  # ============================================================
+  # TIER B  -- Polish
+  # ============================================================
+
+  - id: PWUP-016
+    title: Off-screen direction arrow
+    tier: b
+    status: deferred
+    blocker: >-
+      Arena currently fits one screen so off-screen spawns don't happen
+      yet. Future-proofing only -- defer until/unless arena scales beyond
+      viewport (no current ticket plans that).
+    proposed: |
+      - If powerup is outside camera bounds, render a small directional arrow on the screen edge pointing toward it.
+      - Arrow uses identity hue.
+    done_when: "Manual test with large arena confirms arrow appears."
+
+  - id: PWUP-017
+    title: Combo pickup celebration
+    tier: b
+    status: shipped
+    shipped_at: 2026-05-05
+    driver_principles: [peak_end]
+    problem: >-
+      Picking 2+ powerups within 3s felt no different from one at a time;
+      missed peak-end opportunity to celebrate the rare-but-rewarding combo.
+    shipped_implementation: |
+      - state.last_any_pickup_t (any-type clock, distinct from state.last_pickup_t per-type which gates re-pickup burst intensity in PWUP-011).
+      - is_combo = prev_any_t and (now - prev_any_t) < COMBO_WINDOW (3.0s).
+      - Suppressed when is_first_pickup is also true (the first-pickup banner already fills the slot for that frame; stacking two banners on the same frame reads as noise).
+      - Banner duration BANNER_DUR_COMBO (1.0s) -- shorter than the default 1.5s so the celebration doesn't overstay.
+      - lang keys: pwup_combo_double = "DOUBLE POWER!" (en) / "PODER DUPLO!" (pt-br).
+    lang_keys_added: [pwup_combo_double]
+    references: [PWUP-002b, PWUP-004b, PWUP-011]
+
+  - id: PWUP-018
+    title: Reduced-motion fallback
+    tier: b
+    status: shipped
+    shipped_at: 2026-05-05
+    driver_principles: [chord, justified_timing]
+    problem: >-
+      Reduced-motion users (UXBR-004a) would lose the spawn / pickup
+      scale-overshoot signal if the new chord work didn't gate on the
+      a11y flag. WCAG 2.2 SC 2.3.3 mandates respect.
+    shipped_implementation: |
+      - powerup.script: self.reduced_motion = settings.is_reduced_motion() cached at init(). Spawn-overshoot in update() short-circuits when true; the powerup falls straight into the steady idle pulse. Burst still fires (rays + tint).
+      - player_movement.script: on_powerup_collected() reads settings.is_reduced_motion() per-pickup and skips the 1.2x / 1.4x scale animation when true. Burst still fires.
+      - Audio gate (chord at 70% volume) deferred with PWUP-006 since no audio chord exists yet.
+    evidence: "main/scene/util/settings.lua:69-74 is_reduced_motion (HTML5 matchMedia bridge from UXBR-004a)"
+    done_when: >-
+      With reduced-motion enabled, pickup still produces a clear signal
+      across all 3 channels at lower intensity.
+    references: [PWUP-001, PWUP-002a, PWUP-004a, UXBR-004a, UXBR-004b]
+
+  # ============================================================
+  # TIER C  -- Deferred
+  # ============================================================
+
+  - id: PWUP-019
+    title: Per-powerup haptic on mobile
+    tier: c
+    status: deferred
+    blocker: "Defold native haptic API not exposed; iOS/Android extension required."
+    proposed: "Per-powerup vibration pattern (50-150ms) on pickup."
+    references: [PWUP-002]
+
+  - id: PWUP-020
+    title: Standalone tutorial scene
+    tier: c
+    status: deferred
+    blocker: "Conflicts with anti_patterns.tutorial_hell -- the game IS the tutorial."
+    proposed: "Recorded as rejected; do-not-revisit unless playtest data forces it."
+    references: [UXBR-036]

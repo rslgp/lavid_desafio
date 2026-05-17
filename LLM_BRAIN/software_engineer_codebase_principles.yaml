@@ -1,0 +1,94 @@
+software_engineering_quality_attributes:
+
+  runtime_behavior:
+    - performance:
+        aspects: [latency, throughput]
+    - scalability:
+        aspects: [vertical, horizontal]
+    - efficiency:
+        aspects: [cpu, memory, io, energy]
+    - availability:
+        aspects: [uptime_percentage]
+    - reliability:
+        description: correct behavior over time
+    - robustness:
+        description: graceful handling of invalid input or unexpected state
+    - fault_tolerance:
+        description: keeps working despite partial failures
+    - resilience:
+        description: recovers from failure
+    - recoverability:
+        description: restores state after failure
+    - consistency:
+        description: in distributed systems, per CAP
+    - durability:
+        description: data survives failures
+
+  evolution_and_change:
+    - maintainability:
+        description: cost of change over time
+    - modifiability:
+        description: ease of altering behavior
+    - extensibility:
+        description: adding features without rework
+    - flexibility:
+        description: adapting to new requirements
+    - modularity:
+        description: separation of concerns
+    - reusability:
+        description: components usable across contexts
+    - portability:
+        description: runs across environments
+    - compatibility:
+        description: coexists with other systems
+    - interoperability:
+        description: exchanges data with other systems
+
+  operations_and_delivery:
+    - deployability:
+        description: ease of shipping to production
+    - observability:
+        aspects: [logs, metrics, traces]
+    - monitorability
+    - debuggability
+    - testability:
+        description: ease of writing and running tests
+    - operability:
+        description: ease of running in production
+    - configurability
+
+  development_experience:
+    - readability
+    - simplicity
+    - understandability
+    - documentability
+    - learnability:
+        description: for new engineers on the team
+
+  security_and_trust:
+    - security:
+        aspects: [confidentiality, integrity, authentication, authorization]
+    - auditability
+    - privacy
+    - compliance:
+        description: regulatory conformance
+    - safety:
+        description: no harm to users or systems
+
+  user_facing:
+    - usability
+    - accessibility
+    - internationalization
+    - localization
+    - functional_suitability:
+        aspects: [correctness, completeness, appropriateness]
+
+  business_and_economic:
+    - cost_efficiency:
+        aspects: [tco, cloud_costs]
+    - time_to_market
+
+notes:
+  - "[Inference] The framing 'value delivery' is not a canonical single list in the literature."
+  - "[Inference] This structure reflects attributes most widely cited across ISO/IEC 25010, Bass/Clements/Kazman Software Architecture in Practice, and the SEI ATAM taxonomy."
+  - "[Inference] Different sources emphasize different subsets and groupings of these attributes."

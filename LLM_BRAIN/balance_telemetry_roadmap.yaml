@@ -1,0 +1,817 @@
+# ═════════════════════════════════════════════════════════════════════════
+# SOLONE Balance Telemetry Roadmap
+#
+# Complete catalog of EVERY measurement needed for fully data-driven balance
+# coverage of the SOLONE arcade game. Organized by domain. Per gap: what to
+# measure, which tunables it unblocks, telemetry/server implementation sketch,
+# risk class (per principal_coding_playbook risk_ladder), and priority.
+#
+# This is the deferred-work bible for telemetry. The playbook's
+# deferred_decisions.TELEMETRY-COVERAGE-GAPS points at this file as the
+# detail SOT.
+#
+# Read protocol for an LLM:
+#   1. Skim shipped_coverage to know what's already measured
+#   2. Read pending_gaps_by_domain to find the next item to ship
+#   3. Use sequencing + dependency_graph to pick the right one
+#   4. Cite this file's gap_id in the log entry when implementing
+# ═════════════════════════════════════════════════════════════════════════
+
+meta:
+  version: "1.2.0"
+  created: "2026-05-02"
+  last_updated: "2026-05-02 (v1.2.0 — ENEMY-TEL-001 kill_kind shipped; events.kill_kind column live; unblocks ENEMY-TEL-002 + AB-001)"
+  audience: "LLM or human balance specialist planning the next data-coverage milestone"
+  cross_references:
+    principal_playbook:        "LLM_BRAIN/v1_0_solone_principal_coding_playbook.yaml"
+    balance_teaching:          "LLM_BRAIN/balance_llm_teaching.yaml"
+    balance_yaml:              "balance.yaml"
+    server:                    "server.js"
+    telemetry_module:          "main/scene/util/network/telemetry.lua"
+    log:                       "log_refactor_llm_claude.yaml"
+  ultimate_goal: |
+    Every numeric tunable in balance.yaml + every behavior knob in the game
+    code SHOULD be tunable from telemetry signal. When a gap remains open,
+    the matching tunable is "blind" — change it on intuition, observe via
+    user feedback only. Closing each gap converts a blind knob into a
+    data-driven one.
+  conviction_budget: |
+    Add ONE new event/field per balance pass — five new fields shipped at
+    once is too much surface change. Each new field needs its own playtest
+    AND a server-side aggregation that survives the next data window.
+
+# ═════════════════════════════════════════════════════════════════════════
+# 0. IMPLEMENTATION STATUS — progress dashboard
+# Snapshot of where we are in the roadmap. Update when a gap ships
+# (status: pending -> shipped, increment counters, set most_recent_shipped).
+# ═════════════════════════════════════════════════════════════════════════
+implementation_status:
+  snapshot_date: "2026-05-02"
+  snapshot_log_id: 316  # most recent log entry reflected here
+
+  totals:
+    shipped_events:        5   # death + scoreboard + powerup_vote + powerup_pickup + tel_health
+    shipped_fields:        2   # ENEMY-TEL-001 kill_kind + ENEMY-TEL-002 heat_at_death on player_death
+    pending_gaps:          19  # core balance gaps still open (was 20; ENEMY-TEL-002 closed log 316)
+    future_ab_tests:       4   # bucket-style A/B tests waiting on telemetry
+    pending_blocked:       1   # gaps with unmet depends_on (PLAYER-TEL-004)
+    pending_unblocked:     18  # gaps that could ship next without prerequisites
+
+  progress_by_domain:
+    enemies:       { shipped: 2, pending: 5, pct_complete: 28.6, next_up: ENEMY-TEL-003, note: "ENEMY-TEL-002 closed by log id 316" }
+    powerups:      { shipped: 1, pending: 4, pct_complete: 20.0, next_up: POWERUP-TEL-001, note: "POWERUP-EFFICACY-001 closed by log id 275" }
+    player:        { shipped: 0, pending: 5, pct_complete: 0.0,  next_up: PLAYER-TEL-001 }
+    session_flow:  { shipped: 0, pending: 3, pct_complete: 0.0,  next_up: SESSION-TEL-001 }
+    operational:   { shipped: 1, pending: 2, pct_complete: 33.3, next_up: OPS-TEL-001, note: "tel_health emit shipped (OBS-002); persist_to_table still pending" }
+    overall_balance_coverage: { shipped: 4, pending: 19, pct_complete: 17.4 }
+
+  most_recent_shipped:
+    gap_id:       ENEMY-TEL-001
+    name:         kill_kind
+    landed_in_log: 283
+    date:         "2026-05-02"
+    artifacts:
+      enemy_script:    "compute_kill_kind helper + kill_kind_pending state + commit_player_kill payload"
+      spawner_script:  "self.kill_kind state + on_player_killed_by stores message.kill_kind + show_game_over forwards"
+      game_over_gui:   "run_meta.kill_kind passed through to telemetry.send_death"
+      telemetry_lua:   "payload_death body.kill_kind from run_meta"
+      server_migration: "events_kill_kind_v1 (ALTER TABLE events ADD COLUMN kill_kind TEXT)"
+      server_validator: "normalizeKillKind (closed enum: tackle | touch)"
+      server_insert:    "insertEvent + statements.insertEvent extended with kill_kind"
+    unblocks:
+      - ENEMY-TEL-002 (heat_at_death) — heat × kill_kind cross-tab now possible
+      - AB-001 (tackle_chance_ab) — can now measure tackle_chance impact via deaths_by_kind
+
+  next_recommended:
+    primary:
+      gap_id:    ENEMY-TEL-002
+      name:      heat_at_death
+      rationale: "Now unblocked by ENEMY-TEL-001. Pairs with kill_kind for full lethality picture: are heat-tackle kills the unfair ones? Direct path to HEAT_GAIN_RATE / SPD_FLOOR tuning."
+    secondary:
+      gap_id:    POWERUP-TEL-001
+      name:      powerup_expired_unused
+      rationale: "Closes the pickup_rate denominator gap. With this + already-shipped powerup_pickup, expire_rate per powerup becomes computable — completing the powerup-pacing data picture."
+
+  blocked:
+    - gap_id: PLAYER-TEL-004
+      name: peak_velocity_px_s
+      blocked_by: PLAYER-TEL-001
+      reason: "touch_behavior infrastructure must exist first"
+
+  ready_to_ship_now_unblocked:
+    - ENEMY-TEL-002        # priority 4 (unblocked by ENEMY-TEL-001 ship)
+    - POWERUP-TEL-001      # priority 2
+    - PLAYER-TEL-001       # priority 2
+    - ENEMY-TEL-003        # priority 3
+    - PLAYER-TEL-002       # priority 3
+    - PLAYER-TEL-003       # priority 5
+    - ENEMY-TEL-004        # priority 5
+    - ENEMY-TEL-005        # priority 6
+    - ENEMY-TEL-006        # priority 7
+    - ENEMY-TEL-007        # priority 9
+    - PLAYER-TEL-005       # priority 13
+    - SESSION-TEL-001      # priority 14 (server-derived, no client change)
+    - SESSION-TEL-002      # priority 15
+    - SESSION-TEL-003      # priority 16
+    - OPS-TEL-001          # priority 17
+    - OPS-TEL-002          # priority 18
+    - POWERUP-TEL-002      # priority 8 (depends on shipped POWERUP-EFFICACY-001)
+    - POWERUP-TEL-003      # priority 11 (depends on shipped POWERUP-EFFICACY-001)
+    - POWERUP-TEL-004      # priority 12 (depends on shipped POWERUP-EFFICACY-001)
+
+  ab_tests_blocked_until_telemetry:
+    - { test: AB-001 tackle_chance_ab,        blocked_by: "(ready now — ENEMY-TEL-001 shipped log 283)" }
+    - { test: AB-002 enemy_speed_min_ab,      blocked_by: "(ready now — no prerequisite)" }
+    - { test: AB-003 heat_gain_rate_ab,       blocked_by: ENEMY-TEL-002 }
+    - { test: AB-004 powerup_first_delay_ab,  blocked_by: POWERUP-TEL-001 }
+
+  shipped_log:
+    # Map shipped events/fields to the log entry that landed them.
+    # Append a new row when the next gap ships.
+    - { event: scoreboard,        landed_in_log: "pre-273 (legacy)", note: "Pre-existing; pre-roadmap" }
+    - { event: player_death,      landed_in_log: "pre-273 (legacy)", note: "Pre-existing; pre-roadmap" }
+    - { event: powerup_vote,      landed_in_log: "pre-273 (legacy)", note: "Pre-existing; pre-roadmap" }
+    - { event: tel_health,        landed_in_log: "OBS-002 (legacy)",  note: "Emit-only; persist_to_table is OPS-TEL-001 (pending)" }
+    - { event: powerup_pickup,    landed_in_log: 275,                 note: "POWERUP-EFFICACY-001 — closes preference-vs-efficacy gap" }
+    - { field: kill_kind,         landed_in_log: 283,                 note: "ENEMY-TEL-001 — events.kill_kind (tackle | touch); unblocks ENEMY-TEL-002 + AB-001" }
+
+  velocity_target:
+    rule: "Add ONE new event/field per balance pass (per conviction_budget). At one ship per week the 21-gap backlog runs ~5 months. Most P3+ gaps are niche; realistic completion target is the top 8 by priority within ~2 months."
+    # P1: ENEMY-TEL-001
+    # P2: POWERUP-TEL-001, PLAYER-TEL-001
+    # P3: ENEMY-TEL-003, PLAYER-TEL-002
+    # P4: ENEMY-TEL-002 (after ENEMY-TEL-001)
+    # P5: PLAYER-TEL-003, ENEMY-TEL-004
+    closure_definition: "Gap is 'shipped' only when: event emitted by client AND server persists it AND /balance/<class> surfaces aggregation AND playbook + this roadmap updated AND one balance pass has actually USED the new field."
+
+# ═════════════════════════════════════════════════════════════════════════
+# 1. SHIPPED COVERAGE — what's already measured and tunable data-driven
+# ═════════════════════════════════════════════════════════════════════════
+shipped_coverage:
+
+  death_event:
+    event:  "player_death (POST /telemetry)"
+    fields: [strategy, score, time, ts, session_id, interval_bucket, version, kill_rate_buckets, device_id]
+    enables_data_driven_tuning_of:
+      - "phase patterns (HARD_PATTERN, HARDEST_PATTERN) via danger_index"
+      - "phase boundaries (EASY_PHASE_END, NORMAL_PHASE_END, HARDEST_PHASE_SECS) via reach_rates"
+      - "ENEMY_SPEED_MIN/MAX via survival distribution"
+      - "spawn intervals via kill_trajectory dips"
+      - "per-version regression detection (stop_signals.by_version_regression)"
+    api_surface: "/balance/enemies, /balance/player, /balance/buckets"
+    notes: "Filter at MIN_BALANCE_SECS=10 server-side; SHORT_RUN_FLOOR=2.0 client-side"
+
+  scoreboard_event:
+    event:  "scoreboard"
+    fields: [score, time, nickname]
+    enables_data_driven_tuning_of: ["leaderboard ranking — no balance impact"]
+    api_surface: "/leaderboard, /scoreboard"
+
+  powerup_vote_event:
+    event:  "powerup_vote"
+    fields: [powerup, selected]
+    enables_data_driven_tuning_of:
+      - "powerup WEIGHTS via vote_distribution.{share, recent_share, share_delta, rank_delta}"
+      - "approval split via wanted/rejected (preference signal)"
+    api_surface: "/balance/powerups vote_distribution"
+    limits: "Preference signal only — does NOT measure efficacy"
+
+  powerup_pickup_event:
+    event:  "powerup_pickup (POWERUP-EFFICACY-001, log id 275)"
+    fields: [powerup, score_at_pickup, time_at_pickup, session_id, interval_bucket, version, device_id]
+    enables_data_driven_tuning_of:
+      - "powerup WEIGHTS via efficacy: pickup_rate, score_lift, pickup_phase"
+      - "POWERUP_MIN_PLAYER_DIST via low pickup_rate signal (powerup not reachable)"
+      - "POWERUP_FIRST_DELAY via early-phase pickup_phase distribution"
+      - "powerup-specific efficacy: avg_score_lift identifies underperforming powerups regardless of preference"
+    api_surface: "/balance/powerups vote_distribution[*].pickup_*, /balance/powerups/:powerup.efficacy"
+    server_table: "powerup_pickups (joins to events by session_id)"
+
+  tel_health_event:
+    event:  "tel_health (OBS-002)"
+    fields: [queue_depth, sent, dropped, last_send_age]
+    enables_data_driven_tuning_of: ["telemetry retry queue health — operational, not balance"]
+    api_surface: "Currently logged + dropped server-side; future fleet view via tel_health table (TBD)"
+
+# ═════════════════════════════════════════════════════════════════════════
+# 2. PENDING GAPS BY DOMAIN
+# Each gap is a self-contained work item. Implementing it = closing one
+# blind tunable. Order within domain reflects rough signal-value-per-effort.
+# ═════════════════════════════════════════════════════════════════════════
+pending_gaps_by_domain:
+
+  # ── 2.1 ENEMY DOMAIN ─────────────────────────────────────────────────
+  enemies:
+
+    - gap_id: ENEMY-TEL-001
+      name: kill_kind
+      what_to_measure: "How the kill landed: tackle | touch (proximity + tackle_during_flee deferred — out of scope per ship semantics; current code makes tackle_during_flee impossible since try_tackle bails on flee_timer>0)"
+      tunables_unblocked:
+        - "TACKLE_RANGE (range to lunge)"
+        - "TACKLE_CHANCE (probability per pass)"
+        - "TACKLE_SPEED (lunge velocity)"
+        - "TACKLE_COOLDOWN (per-enemy retrigger)"
+        - "TACKLE_DURATION (lunge frame budget)"
+        - "FLEE_DURATION (interaction with tackle-during-flee)"
+      decisions_unlocked:
+        - "Lower TACKLE_CHANCE if tackle deaths > 60% in mid phase"
+        - "Raise TACKLE_RANGE if tackle deaths only land at proximity (low avg distance)"
+        - "Tune TACKLE_COOLDOWN if tackle-during-flee is rare/never (rule too lenient or too tight)"
+      telemetry_sketch: |
+        SHIPPED log id 283 (2026-05-02). Implementation:
+          - enemy.script: compute_kill_kind() reads self.tackle_timer at touch time;
+            stashed as self.kill_kind_pending; commit_player_kill forwards to spawner.
+          - spawner.script: on_player_killed_by stores message.kill_kind in
+            self.kill_kind; on_player_died forwards in show_game_over message.
+          - game_over.gui_script: run_meta.kill_kind passes through to telemetry.
+          - telemetry.lua: payload_death body.kill_kind from run_meta.
+      server_sketch: |
+        SHIPPED log id 283 (2026-05-02). Implementation:
+          - Migration events_kill_kind_v1: ALTER TABLE events ADD COLUMN kill_kind TEXT.
+          - normalizeKillKind validator (closed enum: tackle | touch).
+          - validateDeathPayload returns kill_kind.
+          - statements.insertEvent + insertEvent function extended.
+          - computeEnemiesBalance deaths_by_kind aggregation: NOT YET ADDED (next pass).
+      status: shipped
+      shipped_in_log: 283
+      shipped_date: "2026-05-02"
+      followup_pending: "computeEnemiesBalance.deaths_by_kind aggregation — to surface in /balance/enemies. Field is captured but not yet aggregated. Do this in a separate pass once 14d of kill_kind data has accumulated."
+      risk_class: low
+      priority: 1
+      estimated_signal_value: high
+      depends_on: []
+      blocks: [ENEMY-TEL-002]
+
+    - gap_id: ENEMY-TEL-002
+      name: heat_at_death
+      status: shipped
+      shipped_in_log: 316
+      shipped_date: "2026-05-07"
+      what_to_measure: "Average enemy thermal heat (0..1) at player-death frame — proxy for swarm pressure"
+      tunables_unblocked:
+        - "HEAT_GAIN_RATE"
+        - "HEAT_LOSS_RATE"
+        - "SPD_FLOOR / SPD_CEILING"
+        - "BOOST_ACCEL"
+      decisions_unlocked:
+        - "If avg heat at death > 0.8, thermal ratchet is killing skilled players"
+        - "If 0% deaths above heat 0.5, thermal isn't actually contributing — lower HEAT_GAIN_RATE feels safer"
+        - "Cross-tab heat × kill_kind: are heat-tackle kills the unfair ones?"
+      telemetry_sketch: |
+        Heat is per-enemy in current code (self.heat in enemy.script).
+        Aggregate sample: spawner runs broadcast_enemy({event='sample_heat', reply_to=...})
+        and averages responses. Or simpler: track a player-side heat proxy
+        (function of player movement speed accumulated) which is already what
+        the system models.
+      server_sketch: "ALTER TABLE events ADD COLUMN heat_at_death REAL; aggregation in computePlayerBalance."
+      shipped_implementation: |
+        Spawner broadcasts report_heat to every live enemy at player_killed_by
+        (BEFORE the freeze; FIFO message order so heat_report posts back first).
+        enemy.script handler posts self.heat_level. Spawner accumulates in
+        self.heat_samples; compute_heat_at_death averages on player_died (after
+        the 2.5s death-balloon window — ample slack for sample round-trip).
+        Plumbed via show_game_over → run_meta → telemetry payload_death body.
+        Server: migrateEventsHeatAtDeath (events_heat_at_death_v1) + REAL column
+        + normalizeHeatAtDeath validator (clamps to [0,1]; nil/NaN/out-of-range → null).
+      followup_pending: "computePlayerBalance aggregation in /balance/* — surfaces heat_at_death p25/p50/p75 + cross-tab with kill_kind. Not yet added; wait 14d for data accumulation, then add."
+      risk_class: medium
+      priority: 4
+      estimated_signal_value: medium
+      depends_on: [ENEMY-TEL-001]
+      blocks: []
+
+    - gap_id: ENEMY-TEL-003
+      name: kills_by_strategy_distribution
+      what_to_measure: "Per-run count of enemies killed BY THE PLAYER, broken down by strategy"
+      tunables_unblocked:
+        - "PHASE_PATTERNS composition (which strategies are over/under-killed)"
+        - "Per-strategy spawn weight (if any strategy is dominant in player kills, it may be over-spawning)"
+      decisions_unlocked:
+        - "If shadow accounts for 40% of player kills, it's too easy to corner"
+        - "If false9 accounts for 1%, it's too elusive AND not earning kills"
+        - "Cross-tab with deaths-by-strategy: 'predict kills the player AND the player kills it' vs 'kills the player but never gets killed'"
+      telemetry_sketch: |
+        spawner already counts kills via on_enemy_died. Add per-strategy bucket:
+        self.kills_by_strategy[strategy] = (self.kills_by_strategy[strategy] or 0) + 1
+        On player_died, json.encode and append to death payload as kills_by_strategy.
+      server_sketch: "ALTER TABLE events ADD COLUMN kills_by_strategy TEXT (JSON); parse in computeEnemiesBalance to derive strategy_kill_share."
+      status: pending
+      risk_class: low
+      priority: 3
+      estimated_signal_value: high
+      depends_on: []
+      blocks: []
+
+    - gap_id: ENEMY-TEL-004
+      name: enemy_count_at_death
+      what_to_measure: "Number of live enemies on screen at the death frame"
+      tunables_unblocked:
+        - "max_enemies (go.property soft cap)"
+        - "FPS-adapt CAP_MIN/CAP_MAX (if dying mostly at high count, density may drive deaths)"
+      decisions_unlocked:
+        - "If avg enemy_count at death > 12, density is the killer — lower max_enemies"
+        - "If avg < 6, density isn't load-bearing — focus elsewhere"
+      telemetry_sketch: "spawner already has self.enemy_count; append to death payload."
+      server_sketch: "ALTER TABLE events ADD COLUMN enemy_count_at_death INTEGER; mean + p95 in computePlayerBalance."
+      status: pending
+      risk_class: low
+      priority: 5
+      estimated_signal_value: medium
+      depends_on: []
+      blocks: []
+
+    - gap_id: ENEMY-TEL-005
+      name: distance_to_killing_enemy
+      what_to_measure: "Pixels from player to the killing enemy at death frame"
+      tunables_unblocked:
+        - "TACKLE_RANGE (kill distance < TACKLE_RANGE means tackle did it)"
+        - "SHIELD_RADIUS (very-close kills bypass shield)"
+        - "SEPARATION_FORCE (clumping that ends in close-quarter kills)"
+      decisions_unlocked:
+        - "If avg kill distance ~ tackle range, kill_kind is implicitly tackle — corroborates ENEMY-TEL-001"
+        - "If kills cluster at distance < 30px, separation is collapsing and player has no escape"
+      telemetry_sketch: "On player_killed_by, compute distance from go.get_position(player) to enemy_pos; append distance_at_kill_px."
+      server_sketch: "ALTER TABLE events ADD COLUMN distance_at_kill_px INTEGER; quantile aggregation."
+      status: pending
+      risk_class: low
+      priority: 6
+      estimated_signal_value: low_to_medium
+      depends_on: []
+      blocks: []
+
+    - gap_id: ENEMY-TEL-006
+      name: enemy_age_at_kill
+      what_to_measure: "Seconds since the killing enemy spawned"
+      tunables_unblocked:
+        - "PHASE_SPAWN_INTERVALS (very young = spawn-clip)"
+        - "MIN_SPAWN_RADIUS (enemies shouldn't spawn close enough to kill in <2s)"
+        - "SPAWN_EDGE_INSET (spawn warning duration vs reach time)"
+      decisions_unlocked:
+        - "If avg age at kill < 2s, spawn-clipping is real — raise SPAWN_WARN_DURATION or MIN_SPAWN_RADIUS"
+        - "If age distribution is bimodal (very-young + very-old), two failure modes need separate fixes"
+      telemetry_sketch: "Each enemy stores self.spawn_t at init. On kill, age = current_t - spawn_t; append enemy_age_at_kill_s."
+      server_sketch: "ALTER TABLE events ADD COLUMN enemy_age_at_kill_s REAL; quantile aggregation."
+      status: pending
+      risk_class: low
+      priority: 7
+      estimated_signal_value: medium
+      depends_on: []
+      blocks: []
+
+    - gap_id: ENEMY-TEL-007
+      name: spawn_quadrant_at_kill
+      what_to_measure: "Which screen quadrant (top|bottom|left|right) the killing enemy spawned from"
+      tunables_unblocked:
+        - "random_edge_position weights (currently uniform; may want bias against the player's panic-zone)"
+      decisions_unlocked:
+        - "If 70% of kills come from top, vertical bias is wrong (probably because player rests at bottom)"
+        - "Validates whether SPAWN_EDGE_INSET tuning helped one direction more than others"
+      telemetry_sketch: "spawner already chooses edge in random_edge_position — store on the enemy + read at kill."
+      server_sketch: "ALTER TABLE events ADD COLUMN spawn_quadrant TEXT; group-by aggregation."
+      status: pending
+      risk_class: low
+      priority: 9
+      estimated_signal_value: low
+      depends_on: []
+      blocks: []
+
+  # ── 2.2 POWERUP DOMAIN ───────────────────────────────────────────────
+  powerups:
+
+    - gap_id: POWERUP-TEL-001
+      name: powerup_expired_unused
+      what_to_measure: "Powerup spawned but expired without being collected"
+      tunables_unblocked:
+        - "POWERUP_FIRST_DELAY"
+        - "POWERUP_INTERVAL (per A/B bucket)"
+        - "POWERUP_MIN_PLAYER_DIST"
+        - "MAX_POWERUPS_ON_SCREEN"
+        - "Per-powerup: visibility / pickup priority hints"
+      decisions_unlocked:
+        - "expire_rate per powerup = pickups / (pickups + expirations); if ward expires 60% of the time, it's spawning unreachable"
+        - "Cross-tab with pickup_rate: low pickup_rate AND high expire_rate = reachability problem; low pickup_rate AND low expire_rate = underspawn"
+      telemetry_sketch: |
+        powerup.script has remove(self) on collision (collected) and on
+        EXPIRE timer (uncollected). The expire path already removes the
+        node — extend with a `if not collected then telemetry.send_powerup_expired(...) end` call.
+        New event: powerup_expired with {powerup, ttl, ts, session_id, version}.
+      server_sketch: |
+        New table: powerup_expirations (id, ts, powerup, session_id, version).
+        Compute expire_rate per powerup in /balance/powerups; surface alongside pickup_rate.
+      status: pending
+      risk_class: low
+      priority: 2
+      estimated_signal_value: high
+      depends_on: []
+      blocks: []
+      note: "This + POWERUP-EFFICACY-001 (already shipped) jointly cover the powerup-pacing question. Without expirations the expire_rate denominator is absent."
+
+    - gap_id: POWERUP-TEL-002
+      name: kills_during_powerup_active
+      what_to_measure: "Per-powerup count of enemies killed during its active window"
+      tunables_unblocked:
+        - "FLAME_DURATION, TURRET_DURATION, BERSERKER_DURATION, IRONMAN_DURATION, LASER_DURATION, BT_DURATION"
+        - "FLAME_INTERVAL, TURRET_FIRE_RATE, LASER_FIRE_RATE"
+        - "Per-powerup parameters (artillery shells, ward charges, etc.)"
+      decisions_unlocked:
+        - "Avg kills during flame = 1.5 → too short OR too narrow trail; needs flame buff"
+        - "Avg kills during turret = 8 → strong; matches dominant vote share"
+        - "ROI per powerup = (avg kills during) / (effective duration) → which gives most kills per second"
+      telemetry_sketch: |
+        player_movement.script tracks active powerups. On expiry of each:
+        send a kills_during sub-event OR include a powerup_kill_map in death payload:
+          {flame: 3, turret: 8, ironman: 0, ...}
+      server_sketch: |
+        Either: new powerup_active_outcomes table, OR ALTER events ADD COLUMN
+        powerup_kill_map TEXT (JSON). Latter is cheaper.
+      status: pending
+      risk_class: medium
+      priority: 8
+      estimated_signal_value: high
+      depends_on: [POWERUP-EFFICACY-001 (shipped)]
+      blocks: []
+      note: "Combine with score_lift from POWERUP-EFFICACY-001: kills_during is ABSOLUTE; score_lift is DIFFERENTIAL. Together they cover both 'how much it does' and 'how much it adds'."
+
+    - gap_id: POWERUP-TEL-003
+      name: distance_at_pickup_px
+      what_to_measure: "Pixels traveled from spawn point to pickup"
+      tunables_unblocked:
+        - "POWERUP_MIN_PLAYER_DIST"
+        - "POWERUP_CENTER_RADIUS (turret-only)"
+      decisions_unlocked:
+        - "If avg distance at pickup is 50px, POWERUP_MIN_PLAYER_DIST is too high (player is being forced)"
+        - "If distance per powerup varies wildly, spawn placement isn't fair across types"
+      telemetry_sketch: "Append distance_at_pickup_px to powerup_pickup event. spawner knows spawn position; player has go.get_position()."
+      server_sketch: "ALTER TABLE powerup_pickups ADD COLUMN distance_at_pickup_px INTEGER; per-powerup quantile."
+      status: pending
+      risk_class: low
+      priority: 11
+      estimated_signal_value: medium
+      depends_on: [POWERUP-EFFICACY-001 (shipped)]
+      blocks: []
+
+    - gap_id: POWERUP-TEL-004
+      name: powerup_overlap_count
+      what_to_measure: "Number of simultaneously active timed powerups when a new one is picked up"
+      tunables_unblocked:
+        - "MAX_POWERUPS_ON_SCREEN"
+        - "Powerup mutex rules (currently no mutex — players can stack)"
+      decisions_unlocked:
+        - "If 30% of pickups land while another is active, stacking is normal — design intent is OK"
+        - "If <5%, players consciously avoid stacking — could remove the mutex stub"
+      telemetry_sketch: "On pickup, count active powerups in player state; append active_count_at_pickup."
+      server_sketch: "ALTER TABLE powerup_pickups ADD COLUMN active_count_at_pickup INTEGER."
+      status: pending
+      risk_class: low
+      priority: 12
+      estimated_signal_value: low
+      depends_on: [POWERUP-EFFICACY-001 (shipped)]
+      blocks: []
+
+  # ── 2.3 PLAYER DOMAIN ────────────────────────────────────────────────
+  player:
+
+    - gap_id: PLAYER-TEL-001
+      name: touch_behavior_bundle
+      what_to_measure: "total_drag_distance_px, touch_count, max_single_drag_px, idle_time_total_ms"
+      tunables_unblocked:
+        - "DRAG_SENSITIVITY (touch_drag.lua)"
+        - "Onboarding tutorial (high idle = player confused)"
+        - "Arena size / aspect ratio (excessive drag = arena too big for screen)"
+      decisions_unlocked:
+        - "p50 drag distance = 4000px in 30s → high movement; sensitivity might be too low"
+        - "p25 idle_time > 50% of run → player is freezing in panic / not understanding"
+        - "Cross-tab with kill_kind=tackle: do panic-laying players die more to tackles?"
+      telemetry_sketch: |
+        touch_drag.lua already handles input and computes pending_delta.
+        Add accumulators: total_drag_px += vmath.length(delta), touch_count
+        increments on TOUCH_BEGAN, max_single_drag tracks max length within
+        a single touch. Reset on player.restart(). Append all four to the
+        death payload via spawner.
+      server_sketch: "ALTER TABLE events ADD COLUMNS total_drag_px INT, touch_count INT, max_single_drag_px INT, idle_time_ms INT; quantile aggregation per metric."
+      status: pending
+      risk_class: low
+      priority: 2
+      estimated_signal_value: high
+      depends_on: []
+      blocks: [PLAYER-TEL-005]
+
+    - gap_id: PLAYER-TEL-002
+      name: restart_index_in_session
+      what_to_measure: "Per-session restart count (0 = first run, 1 = second, etc.)"
+      tunables_unblocked:
+        - "(none direct — engagement / frustration signal)"
+      decisions_unlocked:
+        - "Compare avg restart_index pre vs post balance change. Increase = frustration; decrease = engagement gain"
+        - "Stratify danger_index by restart_index: 'are veterans (high restart_index) finding the same strategy hard?' tells you whether the problem is mastery or balance"
+      telemetry_sketch: |
+        session.lua already loads/persists session_id + device_id. Add
+        restart_count := 0 in start_run; increment on each restart.
+        Pass via run_meta.restart_index → death payload.
+      server_sketch: "ALTER TABLE events ADD COLUMN restart_index INT; computePlayerBalance gains avg + distribution."
+      status: pending
+      risk_class: low
+      priority: 3
+      estimated_signal_value: medium
+      depends_on: []
+      blocks: []
+
+    - gap_id: PLAYER-TEL-003
+      name: first_touch_latency_ms
+      what_to_measure: "Time from app open (or first init) to first touch input"
+      tunables_unblocked:
+        - "Splash duration / cover.png exposure"
+        - "Onboarding text duration (game_over_easy.yaml)"
+      decisions_unlocked:
+        - "Median first-touch = 8s → splash too long OR control hint unclear"
+        - "If recent versions show rising latency, recent UX change confused players"
+      telemetry_sketch: |
+        Track in session.lua: capture os.time() at first call, set first_touch_at on
+        first acquire_input_focus message handled. Compute latency once;
+        attach to first death of session via run_meta.first_touch_latency_ms.
+      server_sketch: "ALTER TABLE events ADD COLUMN first_touch_latency_ms INT (nullable); quantile aggregation, only over rows where it's set."
+      status: pending
+      risk_class: low
+      priority: 5
+      estimated_signal_value: low_to_medium
+      depends_on: []
+      blocks: []
+
+    - gap_id: PLAYER-TEL-004
+      name: peak_velocity_px_s
+      what_to_measure: "Max sustained movement speed (px/s) achieved during run"
+      tunables_unblocked:
+        - "DRAG_SENSITIVITY (validates touch_behavior signal)"
+        - "Player movement smoothing parameters"
+      decisions_unlocked:
+        - "Low peak velocity + low survival = panic with no movement → DRAG_SENSITIVITY too low"
+        - "High peak velocity + low survival = panic with overcorrection → DRAG_SENSITIVITY too high"
+      telemetry_sketch: "touch_drag computes effective velocity per frame. Track running max; append peak_velocity_px_s to death."
+      server_sketch: "ALTER TABLE events ADD COLUMN peak_velocity_px_s REAL."
+      status: pending
+      risk_class: low
+      priority: 10
+      estimated_signal_value: medium
+      depends_on: [PLAYER-TEL-001]
+      blocks: []
+
+    - gap_id: PLAYER-TEL-005
+      name: position_quadrant_dwell
+      what_to_measure: "Fraction of run time spent in each of 4 screen quadrants (TL, TR, BL, BR)"
+      tunables_unblocked:
+        - "Spawn quadrant bias (validates ENEMY-TEL-007)"
+        - "HUD layout (does player avoid the HUD area?)"
+      decisions_unlocked:
+        - "If players dwell in BR, top-left HUD is being ignored or feared"
+        - "If quadrant share is uneven AND survival is low, position bias may be a death funnel"
+      telemetry_sketch: "Sample player position every 500ms in player_movement.update; tally by quadrant. Reset on restart. Append json-encoded quadrant_dwell_ms map."
+      server_sketch: "ALTER TABLE events ADD COLUMN position_quadrant_dwell TEXT (JSON)."
+      status: pending
+      risk_class: low
+      priority: 13
+      estimated_signal_value: low
+      depends_on: []
+      blocks: []
+
+  # ── 2.4 SESSION / FLOW DOMAIN ────────────────────────────────────────
+  session_flow:
+
+    - gap_id: SESSION-TEL-001
+      name: session_duration_total_s
+      what_to_measure: "Total session length from app open to last activity"
+      tunables_unblocked:
+        - "(engagement metric — no tunable directly)"
+      decisions_unlocked:
+        - "Long sessions + low retention = players hooked but failing → keep difficulty"
+        - "Short sessions + high retention = players bouncing off → onboarding gap"
+      telemetry_sketch: "session.lua tracks session_start_t; on each death, attach session_duration_so_far_s. Server takes max() per session_id."
+      server_sketch: "Existing events.session_id + ts let server derive without new column."
+      status: pending
+      risk_class: low
+      priority: 14
+      estimated_signal_value: low
+      depends_on: []
+      blocks: []
+      note: "Could be DERIVED server-side from existing data — no new client work needed. Just a /balance/sessions aggregation."
+
+    - gap_id: SESSION-TEL-002
+      name: pause_event
+      what_to_measure: "Pause/resume actions with duration and game_state at pause"
+      tunables_unblocked:
+        - "(decision-friction metric)"
+      decisions_unlocked:
+        - "If players pause mid-action frequently, game is asking too much of working memory"
+        - "Long pauses = considering quitting — useful retention signal"
+      telemetry_sketch: |
+        New events: session_pause + session_resume with {ts, score, time_alive, paused_for_ms}.
+        Player.pause/resume handlers already exist; instrument them.
+      server_sketch: "New table: session_events (id, ts, kind, score, time_alive, paused_for_ms, session_id, version)."
+      status: pending
+      risk_class: medium
+      priority: 15
+      estimated_signal_value: low
+      depends_on: []
+      blocks: []
+
+    - gap_id: SESSION-TEL-003
+      name: nickname_set_event
+      what_to_measure: "Whether and when the player set their nickname (anonymous → identified)"
+      tunables_unblocked:
+        - "(engagement / leaderboard pull strength)"
+      decisions_unlocked:
+        - "If <5% of players set a nickname, leaderboard isn't a draw; remove or reposition"
+        - "If nicknames are typically set after run #N, that's the engagement bar"
+      telemetry_sketch: "New event: nickname_set with {nickname_first_set_run_count, ts, session_id}."
+      server_sketch: "ALTER TABLE play_sessions ADD COLUMN nickname_set INT (nullable); aggregation in /stats."
+      status: pending
+      risk_class: low
+      priority: 16
+      estimated_signal_value: low
+      depends_on: []
+      blocks: []
+
+  # ── 2.5 OPERATIONAL / FLEET DOMAIN ──────────────────────────────────
+  operational:
+
+    - gap_id: OPS-TEL-001
+      name: persist_tel_health_to_table
+      what_to_measure: "Persist tel_health beacons to a table for fleet-wide visibility"
+      tunables_unblocked:
+        - "QUEUE_MAX (telemetry.lua) — should be tunable from fleet drop rate"
+        - "POST_OPTS.timeout — can confirm 5s is right vs 4xx volume"
+      decisions_unlocked:
+        - "Fleet-wide drop rate > X% → telemetry has data quality problem"
+        - "Per-version error rates → roll-back signal independent of balance"
+      telemetry_sketch: "telemetry.lua already emits tel_health; server.js currently DROPS it (handleTelHealth returns ok). Persist instead."
+      server_sketch: "New table: tel_health_beacons (id, ts, queue_depth, sent, dropped, last_send_age, version, device_id). Add /admin operational view."
+      status: pending
+      risk_class: low
+      priority: 17
+      estimated_signal_value: medium
+      depends_on: []
+      blocks: []
+
+    - gap_id: OPS-TEL-002
+      name: error_telemetry_for_in_game_failures
+      what_to_measure: "Client-side error events: pcall failures, gui.get_node misses, factory.create errors"
+      tunables_unblocked:
+        - "(quality signal — guides bugfix prioritization)"
+      decisions_unlocked:
+        - "Per-version error rate spike = recent change introduced a regression"
+        - "Cross-reference with by_version_regression in stop_signals to confirm cause"
+      telemetry_sketch: "New event: client_error with {error_kind, message, stack, ts, session_id, version}. Wired from a global pcall trap."
+      server_sketch: "New table: client_errors. /balance/pack stop_signals gets new error_rate signal."
+      status: pending
+      risk_class: medium
+      priority: 18
+      estimated_signal_value: medium
+      depends_on: []
+      blocks: []
+
+  # ── 2.6 FUTURE A/B TEST DOMAIN ──────────────────────────────────────
+  future_ab_tests:
+    note: "Each entry below would extend session.lua bucketing to a NEW dimension. Currently only interval_bucket (powerup pacing) is bucketed."
+    tests:
+      - gap_id: AB-001
+        name: tackle_chance_ab
+        buckets: "{0.55, 0.74 (current), 0.85}"
+        tunable: "TACKLE_CHANCE in enemy.script"
+        depends_on: [ENEMY-TEL-001]
+        rationale: "Validate the kill_kind=tackle share moves with TACKLE_CHANCE"
+
+      - gap_id: AB-002
+        name: enemy_speed_min_ab
+        buckets: "{50, 65 (current), 85}"
+        tunable: "ENEMY_SPEED_MIN in spawner.script"
+        depends_on: []
+        rationale: "Direct lever on early-game lethality"
+
+      - gap_id: AB-003
+        name: heat_gain_rate_ab
+        buckets: "{0.20, 0.35 (current), 0.50}"
+        tunable: "HEAT_GAIN_RATE in enemy.script"
+        depends_on: [ENEMY-TEL-002]
+        rationale: "Heat is the second-largest skilled-player-deathknob; needs heat_at_death first to read result"
+
+      - gap_id: AB-004
+        name: powerup_first_delay_ab
+        buckets: "{1.0, 1.5 (current), 2.5}"
+        tunable: "POWERUP_FIRST_DELAY in spawner.script"
+        depends_on: [POWERUP-TEL-001]
+        rationale: "Direct lever on early-game tooling; needs expired_unused signal to detect non-pickup"
+
+# ═════════════════════════════════════════════════════════════════════════
+# 3. SEQUENCING & DEPENDENCY GRAPH
+# ═════════════════════════════════════════════════════════════════════════
+sequencing:
+  do_in_this_order_by_priority_then_signal:
+    - 1: ENEMY-TEL-001  # kill_kind — highest signal, low risk, blocks ENEMY-TEL-002
+    - 2: POWERUP-TEL-001  # powerup_expired_unused — closes pickup_rate denominator gap
+    - 3: ENEMY-TEL-003  # kills_by_strategy_distribution — closes pattern-composition signal
+    - 4: PLAYER-TEL-001  # touch_behavior_bundle — closes player sensitivity tuning
+    - 5: PLAYER-TEL-002  # restart_index — engagement signal cheap to add
+    - 6: ENEMY-TEL-002  # heat_at_death — pairs with kill_kind for full lethality picture
+    - 7: PLAYER-TEL-003  # first_touch_latency — onboarding cheap
+    - 8: ENEMY-TEL-004  # enemy_count_at_death — density signal
+    - 9: ENEMY-TEL-005  # distance_to_killing_enemy — corroborates kill_kind
+    - 10: ENEMY-TEL-006 # enemy_age_at_kill — spawn-clip detection
+    - 11: POWERUP-TEL-002 # kills_during_powerup_active — powerup ROI
+    - 12: PLAYER-TEL-004  # peak_velocity_px_s — depends on touch_behavior
+    - 13: ENEMY-TEL-007 # spawn_quadrant_at_kill — bias signal
+    - 14: POWERUP-TEL-003 # distance_at_pickup_px — POWERUP_MIN_PLAYER_DIST tuning
+    - 15: PLAYER-TEL-005  # position_quadrant_dwell — heatmap, niche
+    - 16: POWERUP-TEL-004 # powerup_overlap_count — niche
+    - 17: SESSION-TEL-001 # session_duration — derive from existing data, no client change
+    - 18: OPS-TEL-001  # persist tel_health — operational
+    - 19: SESSION-TEL-002 # pause_event — niche
+    - 20: SESSION-TEL-003 # nickname_set_event — niche
+    - 21: OPS-TEL-002  # error telemetry — quality, not balance directly
+    - 22: AB-001..AB-004  # A/B tests — depend on the above
+
+  conviction_budget_reminder: |
+    The playbook conservative_pass_indicators rule: 1-2 high-conviction moves
+    per pass. Telemetry additions are NOT free — each requires playtest to
+    confirm no game-side regression (ordering, performance, hot-path cost).
+    Add ONE per pass. The list above is sequenced; resist batching.
+
+  dependency_graph_summary:
+    blocks:
+      ENEMY-TEL-001: [ENEMY-TEL-002, AB-001]
+      POWERUP-TEL-001: [AB-004]
+      PLAYER-TEL-001: [PLAYER-TEL-004]
+      ENEMY-TEL-002: [AB-003]
+    no_dependencies: [ENEMY-TEL-003, ENEMY-TEL-004, ENEMY-TEL-005, ENEMY-TEL-006, ENEMY-TEL-007, PLAYER-TEL-002, PLAYER-TEL-003, PLAYER-TEL-005, SESSION-TEL-001, SESSION-TEL-002, SESSION-TEL-003, OPS-TEL-001, OPS-TEL-002]
+
+# ═════════════════════════════════════════════════════════════════════════
+# 4. IMPLEMENTATION TEMPLATE — what every gap-closing PR should include
+# ═════════════════════════════════════════════════════════════════════════
+implementation_template:
+
+  client_side_steps:
+    - "1. Telemetry.lua: extend payload builder OR add new send_<event> function"
+    - "2. Caller site: instrument the game-code event source (spawner, player_movement, touch_drag, session, etc.)"
+    - "3. Validate: bump version with bump_version.sh patch; cite the gap_id in version note"
+
+  server_side_steps:
+    - "1. server.js: validatePayload + handle<Event> + insert<Event> + dispatcher row"
+    - "2. server.js: ALTER TABLE migration with markMigration() — ALWAYS guarded"
+    - "3. server.js: query in statements{} object"
+    - "4. server.js: integrate into compute<Class>Balance — surface in /balance/<class> AND /balance/<class>/:id drilldown"
+    - "5. server.js: confirm /balance/pack still works (the 4 file embedding doesn't break)"
+    - "6. /admin: add new column in the affected table OR new insight card"
+
+  validation_steps:
+    - "1. node --check server.js (syntax)"
+    - "2. boot against fresh DB; POST a test event of the new kind; GET /balance/<class> and confirm field appears"
+    - "3. bash scripts/check_balance_sync.sh (drift)"
+    - "4. python yaml.safe_load on this roadmap + the playbook (after referencing the new gap)"
+
+  log_entry_template: |
+    - id: <next>
+      date: <YYYY-MM-DD>
+      type: telemetry_coverage
+      scope: [<domain>, <gap_id>, telemetry, balance]
+      driver: |
+        Closes <gap_id> from balance_telemetry_roadmap.yaml.
+        <Why now — what tunable becomes data-driven.>
+      ...
+
+# ═════════════════════════════════════════════════════════════════════════
+# 5. PLAYBOOK INTEGRATION
+# ═════════════════════════════════════════════════════════════════════════
+playbook_integration:
+  this_file_is_referenced_from:
+    - "v1_0_solone_principal_coding_playbook.yaml deferred_decisions.TELEMETRY-COVERAGE-GAPS — points here for full detail"
+    - "balance_llm_teaching.yaml balance_session_kit — listed as optional file when the next telemetry gap is being closed"
+
+  when_to_load_this_file:
+    - "When planning the next balance-coverage milestone (which gap to close next)"
+    - "When opening a TELEMETRY-COVERAGE log entry — cite the gap_id"
+    - "When the playbook's pattern_change or balance_change checklist mentions a tunable that ISN'T data-driven yet (look up the gap_id that would close it)"
+
+  when_NOT_to_load_this_file:
+    - "Routine balance passes that use already-shipped data — /balance/pack alone is sufficient"
+    - "Code refactoring (SRP extractions, dispatch tables) — those are in the principal playbook"
+
+# ═════════════════════════════════════════════════════════════════════════
+# 6. UPDATE PROTOCOL
+# ═════════════════════════════════════════════════════════════════════════
+update_protocol:
+  on_shipping_a_gap:
+    - "Move the gap entry from pending_gaps_by_domain to shipped_coverage"
+    - "Update meta.last_updated"
+    - "Cite the log id where it landed (e.g., 'shipped in log id 280')"
+    - "Update sequencing.do_in_this_order — remove the shipped item; renumber rest"
+    - "If the shipped gap unblocks a dependent gap, add a 'now_unblocks: [...]' note"
+
+  on_finding_a_new_gap:
+    - "Add to pending_gaps_by_domain.<closest_domain>"
+    - "Assign a gap_id following the convention: <DOMAIN>-TEL-<NN>"
+    - "Fill all required fields: what_to_measure, tunables_unblocked, decisions_unlocked, telemetry_sketch, server_sketch, risk_class, priority, estimated_signal_value, depends_on, blocks"
+    - "Update sequencing — slot it by priority"
+    - "Bump meta.version (minor for new gap, patch for clarification)"
+
+  bump_version_when:
+    major: ["new top-level domain added (e.g., social/multiplayer)", "implementation_template overhaul"]
+    minor: ["new gap added or shipped", "new dependency surfaced"]
+    patch: ["typo / clarification / risk reclassification"]

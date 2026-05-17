@@ -1,0 +1,11 @@
+node_modules/
+.next/
+out/
+.env
+.env.local
+data/*.db
+data/*.db-*
+uploads/
+*.log
+.DS_Store
+.vscode/
