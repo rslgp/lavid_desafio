@@ -60,6 +60,8 @@ git commit -m "feat: entrega P01 — módulo de teleconsultoria ReNTAI"
 # GitHub:
 gh repo create rentai-p01-challenge --public --source=. --push
 # (ou criar manualmente via UI e fazer git remote add + git push)
+git remote add origin https://github.com/rslgp/lavid_desafio.git
+
 ```
 
 **Verificar antes de tornar público:**
