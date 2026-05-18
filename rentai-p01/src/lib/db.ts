@@ -26,6 +26,7 @@ function migrate(db: Database.Database): void {
       role          TEXT NOT NULL CHECK (role IN ('SOLICITANTE','ESPECIALISTA')),
       full_name     TEXT NOT NULL,
       specialties   TEXT NOT NULL DEFAULT '[]',
+      is_verified   INTEGER NOT NULL DEFAULT 0,
       created_at    TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -93,6 +94,17 @@ function migrate(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_status_events_consult ON status_events(consultation_id, at);
   `);
+
+  // BB-014 trust gradient — add users.is_verified if missing on a DB that
+  // predates this column. `CREATE TABLE IF NOT EXISTS` above is a no-op
+  // when the table already exists, so the DEFAULT 0 column above wouldn't
+  // land on an upgraded DB. Idempotent ALTER guarded by PRAGMA.
+  const userCols = db
+    .prepare(`PRAGMA table_info(users)`)
+    .all() as Array<{ name: string }>;
+  if (!userCols.some((c) => c.name === 'is_verified')) {
+    db.exec(`ALTER TABLE users ADD COLUMN is_verified INTEGER NOT NULL DEFAULT 0`);
+  }
 }
 
 declare global {

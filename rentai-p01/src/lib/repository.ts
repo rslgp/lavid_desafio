@@ -20,6 +20,7 @@ interface UserRow {
   role: Role;
   full_name: string;
   specialties: string;
+  is_verified: number;
 }
 
 export function findUserByEmail(email: string): UserRow | null {
@@ -40,11 +41,24 @@ export function createUser(args: {
   role: Role;
   fullName: string;
   specialties: Specialty[];
+  // BB-014 trust gradient. Defaults to false for self-registration paths
+  // (so the SOLICITANTE-side UI can render "Não verificado" next to the
+  // assignee). Seed sets true for the pre-provisioned ESPECIALISTAs so
+  // the avaliador's full-flow walkthrough still shows them as trusted.
+  isVerified?: boolean;
 }): string {
   const id = uuid();
   db.prepare(
-    'INSERT INTO users (id, email, password_hash, role, full_name, specialties) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(id, args.email, args.passwordHash, args.role, args.fullName, JSON.stringify(args.specialties));
+    'INSERT INTO users (id, email, password_hash, role, full_name, specialties, is_verified) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    id,
+    args.email,
+    args.passwordHash,
+    args.role,
+    args.fullName,
+    JSON.stringify(args.specialties),
+    args.isVerified ? 1 : 0,
+  );
   return id;
 }
 
@@ -211,7 +225,13 @@ export function createConsultation(args: CreateConsultArgs): string {
        VALUES (?, ?, NULL, 'PENDENTE', ?, 'created')`,
     ).run(uuid(), consultId, args.requesterId);
   });
-  tx();
+  // .immediate() matches the discipline already applied to transitionStatus
+  // and createParecerAndClose. This tx is write-only today (no SELECT guard,
+  // so no current TOCTOU), but acquiring the write lock at tx start is a
+  // free defense-in-depth: future code added inside the body cannot
+  // accidentally introduce a SELECT-then-write race. Enforced by
+  // scripts/fitness-realtime.sh FF-R1.
+  tx.immediate();
   return consultId;
 }
 
@@ -221,7 +241,10 @@ export function getConsultationDetail(
 ): ConsultationDetail | null {
   const row = db
     .prepare(
-      `SELECT c.*, ur.full_name AS requester_name, ua.full_name AS assignee_name
+      `SELECT c.*,
+              ur.full_name    AS requester_name,
+              ua.full_name    AS assignee_name,
+              ua.is_verified  AS assignee_is_verified
        FROM consultations c
        JOIN users ur ON ur.id = c.requester_id
        LEFT JOIN users ua ON ua.id = c.assignee_id
@@ -293,7 +316,13 @@ export function getConsultationDetail(
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     requester: { id: row.requester_id, fullName: row.requester_name },
-    assignee: row.assignee_id ? { id: row.assignee_id, fullName: row.assignee_name } : null,
+    assignee: row.assignee_id
+      ? {
+          id: row.assignee_id,
+          fullName: row.assignee_name,
+          isVerified: !!row.assignee_is_verified,
+        }
+      : null,
     attachment: attachment
       ? {
           filename: attachment.filename,

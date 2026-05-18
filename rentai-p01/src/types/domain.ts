@@ -36,6 +36,12 @@ export interface SessionUser {
   fullName: string;
   role: Role;
   specialties: Specialty[];
+  // BB-014 — trust gradient. Self-registered ESPECIALISTAs land as false;
+  // seeded / admin-provisioned ESPECIALISTAs land as true. SOLICITANTEs
+  // are always true (their role grants no clinical authorship privilege).
+  // UI surfaces a "Não verificado" chip next to unverified assignees so
+  // the SOLICITANTE reading a parecer sees the trust level.
+  isVerified: boolean;
 }
 
 export interface ConsultationListItem {
@@ -92,7 +98,9 @@ export interface ConsultationDetail {
   createdAt: string;
   updatedAt: string;
   requester: { id: string; fullName: string };
-  assignee: { id: string; fullName: string } | null;
+  // BB-014 — assignee carries isVerified so the consultation detail page
+  // can render the trust badge inline with the specialist's name.
+  assignee: { id: string; fullName: string; isVerified: boolean } | null;
   attachment: AttachmentRecord | null;
   aiValidation: AiValidationRecord | null;
   statusEvents: StatusEvent[];

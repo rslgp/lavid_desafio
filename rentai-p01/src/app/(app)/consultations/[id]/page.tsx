@@ -3,7 +3,10 @@ import * as React from 'react';
 import {
   Stack, Typography, Paper, Box, Button, Divider, Snackbar, Alert,
   Dialog, DialogTitle, DialogContent, DialogContentText, DialogActions,
+  Chip, Tooltip,
 } from '@mui/material';
+import VerifiedIcon from '@mui/icons-material/Verified';
+import GppMaybeIcon from '@mui/icons-material/GppMaybe';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import DownloadIcon from '@mui/icons-material/Download';
 import AssignmentIndIcon from '@mui/icons-material/AssignmentInd';
@@ -163,7 +166,34 @@ export default function ConsultationDetailPage({ params }: { params: { id: strin
               <Box><b>Especialidade:</b> {SPECIALTY_LABELS[data.specialty]}</Box>
               <Box><b>Solicitante:</b> {data.requester.fullName}</Box>
               <Box sx={{ gridColumn: { sm: '1 / -1' } }}>
-                <b>Especialista:</b> {data.assignee?.fullName ?? '—'}
+                <Stack direction="row" spacing={1} alignItems="center" component="span" sx={{ display: 'inline-flex' }}>
+                  <span><b>Especialista:</b> {data.assignee?.fullName ?? '—'}</span>
+                  {data.assignee && (
+                    data.assignee.isVerified ? (
+                      <Tooltip title="Especialista verificado (cadastro provisionado pela equipe).">
+                        <Chip
+                          size="small"
+                          color="success"
+                          icon={<VerifiedIcon />}
+                          label="Verificado"
+                          variant="outlined"
+                          aria-label="Especialista verificado"
+                        />
+                      </Tooltip>
+                    ) : (
+                      <Tooltip title="Especialista NÃO verificado. Em produção, contas de Especialista exigiriam verificação de CRM/conselho profissional. Avalie o parecer com este contexto.">
+                        <Chip
+                          size="small"
+                          color="warning"
+                          icon={<GppMaybeIcon />}
+                          label="Não verificado"
+                          variant="outlined"
+                          aria-label="Especialista não verificado"
+                        />
+                      </Tooltip>
+                    )
+                  )}
+                </Stack>
               </Box>
             </Box>
             <Divider sx={{ my: 2 }} />

@@ -1,0 +1,565 @@
+# =============================================================================
+# parecer-and-realtime.contract.yaml
+# -----------------------------------------------------------------------------
+# Single-file primer that turns a zero-context LLM into someone who can ship
+# the parecer + real-time-notification feature for ReNTAI-P01 and pass every
+# scenario in `docs/bdd/parecer-and-realtime.feature` on the first run.
+#
+# Read this file START TO END before touching:
+#   - src/app/api/consultations/[id]/assign/route.ts
+#   - src/app/api/consultations/[id]/pareceres/route.ts
+#   - src/app/api/consultations/[id]/status/route.ts
+#   - src/app/api/events/route.ts
+#   - src/lib/realtime/event-bus.ts
+#   - src/lib/realtime/use-realtime.ts
+#   - src/lib/repository.ts  (createParecerAndClose + transitionStatus)
+#   - src/app/(app)/consultations/[id]/page.tsx
+#   - src/app/(app)/dashboard/page.tsx
+#
+# Pairing:
+#   - docs/bdd/parecer-and-realtime.feature  (the Gherkin contract)
+#   - docs/guide_parecer_realtime.md         (hands-on configuration + operation)
+#   - docs/adr/0004-realtime.md              (why SSE, not WebSocket)
+#   - BUG_BOUNTY.yaml BB-005 / BB-007 / BB-013  (regressions to avoid)
+# =============================================================================
+
+meta:
+  artifact_name:   "parecer-and-realtime.contract"
+  version:         "1.0.0"
+  authored:        "2026-05-17"
+  spec_clauses:
+    - "DESAFIO §2.5 — Parecer do Especialista (autoria atômica do parecer)"
+    - "DESAFIO §2.6 — Notificação em tempo real (push sem reload, status auto → CONCLUIDA)"
+  pairs_with:      "docs/bdd/parecer-and-realtime.feature"
+  intended_reader: "any LLM (cold start) tasked with implementing or modifying parecer-write + real-time notification in RENTAI-P01"
+  success_when: |
+    The LLM, having read only this file, the .feature, and the listed
+    source files, can:
+      1. Implement the parecer/assign/status routes + the SSE pipeline
+         from scratch and pass all 9 scenarios in
+         parecer-and-realtime.feature.
+      2. Add a new realtime event type (e.g., consultation.assigned)
+         without breaking existing subscribers.
+      3. Swap the in-process EventBus for Redis pub/sub without
+         touching route handlers.
+      4. Diagnose any failing scenario by mapping the failure to a
+         specific rule in this file.
+
+# =============================================================================
+# SPEC TRACE — every DESAFIO §2.5 / §2.6 sentence mapped to enforcement point
+# =============================================================================
+spec_trace:
+
+  # ── §2.5 ────────────────────────────────────────────────────────────────
+  s5_atomic_authorship_clause: "Apenas o Especialista responsável (assignee) pode registrar o parecer; o registro deve ser atômico (parecer + status + auditoria em uma única transação)."
+  s5_enforced_by:
+    - "Route guard: POST /pareceres requires ESPECIALISTA role (requireRole)"
+    - "Repo guard: createParecerAndClose throws {code:'not_assignee'} if c.assignee_id !== authorId"
+    - "Atomicity: db.transaction(...).immediate() (BB-005 — tx.immediate() blocks parallel guard-passes)"
+    - "Single tx inserts (1) pareceres row, (2) UPDATE consultations.status='CONCLUIDA', (3) status_events row"
+
+  # ── §2.6 ────────────────────────────────────────────────────────────────
+  s6_a_clause: "Ao registrar um parecer, o Solicitante deve ser notificado sem recarregar a página."
+  s6_a_enforced_by:
+    - "After createParecerAndClose commits, the route calls bus.publish(requesterId, {type:'parecer.created'})"
+    - "EventBus delivers only to subscribers of that userId (per-user routing)"
+    - "Client SSE stream at /api/events feeds useRealtime hook → Snackbar toast (detail page) and re-fetch (dashboard)"
+    - "No page reload — the browser's EventSource auto-reconnects on transient network drops"
+
+  s6_b_clause: "O status da teleconsultoria deve ser atualizado para Concluída automaticamente."
+  s6_b_enforced_by:
+    - "Server-side: createParecerAndClose UPDATEs status='CONCLUIDA' inside the same tx as the INSERT"
+    - "Client-side: the SSE event triggers load() which re-fetches /api/consultations/:id; the response now carries status='CONCLUIDA' → StatusChip re-renders, ParecerForm disappears (canRegisterParecer becomes false)"
+    - "Audit trail: status_events row (EM_ANDAMENTO → CONCLUIDA, actor=assignee, reason='parecer registrado') is in the same tx"
+
+  transport_choice:
+    decision: "SSE (Server-Sent Events), not WebSocket"
+    rationale: "ADR-0004. Notifications are unidirectional (server→client), no need for client→server frames. SSE travels through any HTTPS proxy that doesn't block long-lived connections; native browser auto-reconnect; no extra library. Cost: 1 connection per browser tab (acceptable at our scale)."
+    when_to_revisit: "If we ever need client→server real-time messages (e.g., live chat between SOLICITANTE and ESPECIALISTA), switch to WebSocket and re-write event-bus subscribe semantics. The bus interface is stable."
+
+# =============================================================================
+# THE 9 SCENARIOS — explicit acceptance criteria + the code path that satisfies them
+# =============================================================================
+scenarios:
+
+  - id: PR-1
+    name: "Atribuição explícita (POST /assign) é TOCTOU-safe"
+    gherkin_ref: "parecer-and-realtime.feature:13"
+    given: "S1 is requester, C is PENDENTE, no assignee"
+    when: "E1 → POST /api/consultations/C/assign"
+    then:
+      http_status: 200
+      json: { ok: true }
+      db_invariants:
+        - "consultations.status = 'EM_ANDAMENTO'"
+        - "consultations.assignee_id = E1.id"
+        - "status_events row inserted (PENDENTE → EM_ANDAMENTO, actor=E1, reason='atribuído pelo especialista')"
+    why_this_passes:
+      atomicity: "transitionStatus({expectedFromStatus:'PENDENTE', expectedAssigneeId:'none'}) inside tx.immediate() — SELECT+guard+UPDATE+status_event happen under one write lock"
+      toctou_defense: "BB-005-style hardening: .immediate() acquires the SQLite write lock at tx start; a parallel /assign cannot pass the SELECT guard between SELECT and UPDATE"
+    do_not_refactor:
+      - "Do NOT split the assign mutation into a separate handler that reads the row, then writes — the guard MUST be inside the tx"
+      - "Do NOT remove the expectedFromStatus / expectedAssigneeId pre-conditions — they are the load-bearing race defense"
+
+  - id: PR-2
+    name: "Atribuição duplicada para o mesmo usuário é idempotente"
+    gherkin_ref: "parecer-and-realtime.feature:20"
+    given: "E1 already assigned C (status=EM_ANDAMENTO, assignee=E1)"
+    when: "E1 → POST /api/consultations/C/assign (again)"
+    then:
+      http_status: 200
+      json: { ok: true, alreadyAssigned: true }
+    why_this_passes:
+      handler_branch: |
+        catch TransitionError where code='expected_status_mismatch' AND
+        current='EM_ANDAMENTO' AND currentAssigneeId === user.id
+        → return { ok: true, alreadyAssigned: true }
+    rationale: "Double-clicks / retries from the UI should be safe. The DB state is already what the caller wants."
+
+  - id: PR-3
+    name: "Outro Especialista não pode roubar a consulta"
+    gherkin_ref: "parecer-and-realtime.feature:25"
+    given: "E1 already assigned C"
+    when: "E2 → POST /api/consultations/C/assign"
+    then:
+      http_status: 409
+      json:
+        error: "status_transition_invalid"
+        message: "Consulta já atribuída a outro especialista."
+      db_invariant: "consultations.assignee_id still = E1.id"
+    why_this_passes:
+      handler_branch: |
+        catch TransitionError where code='already_assigned'
+        → throw ERR.conflictStatus('Consulta já atribuída a outro especialista.')
+
+  - id: PR-4
+    name: "Apenas o assignee pode registrar parecer"
+    gherkin_ref: "parecer-and-realtime.feature:31"
+    given: "E1 is assignee of C (EM_ANDAMENTO)"
+    when: "E2 → POST /api/consultations/C/pareceres"
+    then:
+      http_status: 403
+      json:
+        error: "not_assignee"
+      db_invariant: "pareceres row count unchanged"
+    why_this_passes:
+      repo_guard: "createParecerAndClose: if (c.assignee_id !== args.authorId) throw {code:'not_assignee'}"
+      route_mapping: "catch ({code:'not_assignee'}) → throw ERR.notAssignee() → 403"
+    important: "The post-BB-001 IDOR fix in getConsultationDetail prevents E2 from even SEEING C (since E2 is not the assignee and status is not PENDENTE), so they'd typically 404 first. The 403 fallback exists in case E2 has the consultId via another channel."
+
+  - id: PR-5
+    name: "Registrar parecer é atômico e fecha a consulta"
+    gherkin_ref: "parecer-and-realtime.feature:37"
+    given: "E1 is assignee of C (EM_ANDAMENTO)"
+    when: "E1 → POST /api/consultations/C/pareceres with valid content"
+    then:
+      http_status: 201
+      json: "{ id: <parecer-uuid> }"
+      db_invariants_in_same_tx:
+        - "pareceres row inserted (author=E1, content)"
+        - "consultations.status = 'CONCLUIDA'"
+        - "status_events row inserted (EM_ANDAMENTO → CONCLUIDA, actor=E1, reason='parecer registrado')"
+      side_effect: "event-bus.publish('parecer.created') to S1.id"
+    why_this_passes:
+      atomicity: "createParecerAndClose wraps all three INSERTs/UPDATE in db.transaction(...).immediate() (BB-005 fix)"
+      single_writer: ".immediate() acquires write lock at tx start; two parallel pareceres POSTs from E1 can't both pass the EM_ANDAMENTO guard (would otherwise duplicate the parecer + status_event)"
+    do_not_refactor:
+      - "Do NOT split the parecer INSERT and the status UPDATE into separate transactions — atomicity is the §2.5 contract"
+      - "Do NOT switch from .immediate() back to default DEFERRED mode — that re-opens the BB-005 race"
+      - "Do NOT publish the bus event INSIDE the tx (best practice: side effects after commit, not during)"
+
+  - id: PR-6
+    name: "Solicitante recebe notificação SSE sem reload"
+    gherkin_ref: "parecer-and-realtime.feature:47"
+    given: "S1's browser tab has open EventSource to /api/events (bus.subscribe(S1.id))"
+    when: "E1 just registered parecer in C, server fired bus.publish(S1.id, {type:'parecer.created', consultationId:C, at})"
+    then:
+      client_observables:
+        - "Browser receives `event: parecer.created\\ndata: {...}\\n\\n` within < 2s"
+        - "useRealtime hook fires its handler"
+        - "Detail page (if open on C) shows Snackbar 'Você recebeu um novo parecer.'"
+        - "Detail page calls load() → GET /api/consultations/C → status='CONCLUIDA', new parecer in array"
+        - "Dashboard (if open) calls load() → list re-renders with C row showing 'Concluída' status"
+      no_reload: "window.location.reload is NOT called; React state updates via the existing hooks"
+    why_this_passes:
+      sse_format: "/api/events writes `event: <type>\\ndata: <json>\\n\\n` per EventSource spec"
+      per_user_routing: "bus.subscribe(user.id, fn) — only S1's subscriber gets S1's event; S2 doesn't (PR-7 invariant)"
+      client_hook: "useRealtime addEventListener('parecer.created', onParecer); JSON.parse(e.data); handler(event)"
+    important_for_diagnosis:
+      - "If toast doesn't appear: check the Network tab — /api/events should be type=event-stream with pending status, NOT 401 / 404"
+      - "If event-stream is 401: session expired; user must re-login (BB-007 ensures the EventSource closes cleanly on permanent 401, no infinite retry)"
+      - "If event arrives but no toast: useRealtime handler did not receive — check JSON.parse(e.data) does not throw on the payload"
+
+  - id: PR-7
+    name: "Eventos SSE são roteados pelo userId"
+    gherkin_ref: "parecer-and-realtime.feature:54"
+    given: "S1 and S2 both have open EventSource to /api/events"
+    when: "Server calls bus.publish(S1.id, event)"
+    then:
+      invariant: "Only S1's stream receives the event. S2 does NOT."
+    why_this_passes:
+      bus_data_structure: "EventBus.listeners: Map<userId, Set<Listener>>. publish(userId, event) reads listeners.get(userId) and only walks that Set."
+    do_not_refactor:
+      - "Do NOT broadcast all events to all listeners — that would leak C's PII-adjacent timing to every connected client (CWE-200)"
+      - "Do NOT use any kind of channel/topic indirection where the userId could be inferred from a public name — keys are opaque random UUIDs but the principle stands"
+
+  - id: PR-8
+    name: "Listener auto-removendo durante publish não pula outros"
+    gherkin_ref: "parecer-and-realtime.feature:59"
+    given: "Two listeners L_A and L_B subscribed for the same user (e.g., two open tabs)"
+    when: "bus.publish() is called once; L_A's handler calls its own unsubscribe()"
+    then:
+      invariants:
+        - "L_A runs exactly once (its own invocation)"
+        - "L_B also runs (must not be skipped because L_A mutated the Set mid-iteration)"
+    why_this_passes:
+      snapshot_iteration: |
+        EventBus.publish:
+          const snapshot = Array.from(set);   // snapshot BEFORE iterating
+          for (const fn of snapshot) try { fn(event); } catch { ... }
+        The snapshot decouples iteration order from runtime mutations
+        of the underlying Set.
+    do_not_refactor:
+      - "Do NOT iterate `set` directly with for-of — Set iteration order is stable BUT an in-flight delete inside the same iteration is implementation-defined behavior in V8 (currently 'skip the deleted element'). The snapshot is the explicit contract."
+      - "Do NOT remove the try/catch around fn(event) — one buggy listener must not break the loop for the others"
+
+  - id: PR-10
+    name: "ESPECIALISTAs veem nova teleconsultoria aparecer em tempo real (BB-017)"
+    gherkin_ref: "parecer-and-realtime.feature: 'ESPECIALISTAs veem nova teleconsultoria aparecer em tempo real'"
+    given: "E1 and E2 are both ESPECIALISTAs with open EventSource at /api/events (each subscribed to user.id AND role:ESPECIALISTA per BB-017)"
+    when: "S1 → POST /api/consultations (new PENDENTE)"
+    then:
+      client_observables:
+        - "Both E1 and E2 receive `event: consultation.updated` within < 2s"
+        - "Their dashboards call load() and the new PENDENTE row appears"
+      server_side:
+        - "POST /api/consultations publishes ONCE to roleChannel('ESPECIALISTA') after createConsultation commits"
+    why_this_passes:
+      pool_routing: "SSE route subscribes each connection to TWO bus channels: user.id (private) and roleChannel(user.role). publish(roleChannel('ESPECIALISTA'), ev) fans out to every connected specialist."
+      no_per_user_loop: "We do NOT enumerate ESPECIALISTA user ids server-side — a single publish to the pool channel reaches every subscriber. O(1) at the call site, O(n) inside the bus (where n = currently connected specialists), no DB query."
+    do_not_refactor:
+      - "Do NOT replace the pool publish with a loop over ESPECIALISTA rows from the DB — that adds a per-create DB hit and races (a user that just connected may not be in the DB list yet, and vice versa)."
+      - "Do NOT publish to role:SOLICITANTE on create — SOLICITANTEs only see their own consultations, so a pool broadcast would leak the existence of other requesters' consultation UUIDs (CWE-200)."
+
+  - id: PR-11
+    name: "ESPECIALISTAs veem consulta sair da pool quando um par atribui (BB-017)"
+    gherkin_ref: "parecer-and-realtime.feature: 'ESPECIALISTAs veem consulta sair da pool quando um par atribui'"
+    given: "E1 + E2 both have open EventSource; E2 sees C as PENDENTE in their dashboard"
+    when: "E1 → POST /api/consultations/C/assign"
+    then:
+      client_observables:
+        - "E2 receives `event: consultation.updated` within < 2s (via role:ESPECIALISTA channel)"
+        - "E2's dashboard re-fetches; C is no longer in the list (post-BB-001 visibility scoping: assignee_id != E2.id AND status != PENDENTE)"
+        - "E1 also receives the pool event — useful when E1 has the dashboard open in another tab"
+        - "Plus S1 (the requester) receives the per-user `consultation.updated` per the existing PR-1 publish"
+    server_side:
+      - "POST /assign publishes TWICE: once to requesterId (private), once to roleChannel('ESPECIALISTA') (pool)"
+    do_not_refactor:
+      - "Do NOT collapse the two publishes into one by always publishing to the role channel — the requester is a SOLICITANTE and isn't subscribed to role:ESPECIALISTA. The per-user publish to requesterId is load-bearing for PR-1's notification."
+      - "Do NOT skip the pool publish 'because the acting user already knows' — other ESPECIALISTAs with the dashboard open are the targets."
+
+  - id: PR-9
+    name: "Estados terminais não têm transição de saída"
+    gherkin_ref: "parecer-and-realtime.feature:66"
+    given: "C is in CONCLUIDA (or CANCELADA)"
+    when: "Any actor attempts to transition C to any other status"
+    then:
+      invariant: "transitionStatus throws TransitionError(code='invalid_transition')"
+      defense_in_depth: "Even if a future caller skipped transitionStatus and ran a raw UPDATE, the state machine table in canTransition() AND the SQL-level CHECK constraint on consultations.status (enum check) form layered protection"
+    why_this_passes:
+      state_machine_table: |
+        VALID_TRANSITIONS: {
+          PENDENTE:     ['EM_ANDAMENTO', 'CANCELADA'],
+          EM_ANDAMENTO: ['CONCLUIDA',    'CANCELADA'],
+          CONCLUIDA:    [],
+          CANCELADA:    [],
+        }
+        canTransition(from, to) = VALID_TRANSITIONS[from].includes(to)
+    important: "The PATCH /status route additionally restricts caller-driven transitions to CANCELADA (only). Other transitions are side-effects of /assign (→ EM_ANDAMENTO) and /pareceres (→ CONCLUIDA), so callers can't bypass those guards by hitting the generic /status endpoint."
+
+# =============================================================================
+# ARCHITECTURAL CONTRACT — what cannot change without ADR + version bump
+# =============================================================================
+architecture:
+
+  event_bus_contract:
+    file: "src/lib/realtime/event-bus.ts"
+    shape: |
+      export interface RealtimeEvent {
+        type: 'parecer.created' | 'consultation.updated';
+        consultationId: string;
+        at: string;  // ISO-8601
+      }
+      class EventBus {
+        subscribe(channel: string, fn: (e: RealtimeEvent) => void): () => void;
+        publish(channel: string, event: RealtimeEvent): void;
+        // Test helper, not in the production import surface:
+        reset(): void;
+      }
+      export function roleChannel(role: Role): string;  // returns 'role:<ROLE>'
+    channel_key_convention:
+      description: |
+        BB-017. The first arg to subscribe/publish is OPAQUE to the bus —
+        any string. We use two flavours by convention:
+          - `<user-uuid>`        — private channel, single subscriber per session.
+          - `role:<ROLE>`        — pool channel, every connected user of that
+                                   role receives the event. Built with
+                                   roleChannel(role) for type safety.
+        The SSE route subscribes each connection to BOTH channels so pool
+        events reach every connected user of the appropriate role with no
+        DB lookup at publish time.
+    invariants:
+      - "subscribe returns an idempotent unsubscriber; calling it after publish() returns is safe"
+      - "publish() to a channel with zero subscribers is a no-op (no throw, no log)"
+      - "publish() iterates a snapshot — a handler that unsubscribes itself or its peers does not skip subsequent handlers"
+      - "Errors thrown inside a handler are caught and logged (`[event-bus] listener threw`); the publish loop continues"
+      - "Single in-process instance; cached on globalThis in non-prod for HMR survival (db.ts pattern)"
+      - "BB-017: pool fan-out is O(1) at the call site; no DB query, no role-table scan"
+    swap_recipe_for_redis: |
+      Production multi-instance: replace EventBus with a Redis pub/sub
+      adapter that implements the same {subscribe, publish, reset}
+      interface, keyed by the same userId. Route handlers do NOT
+      change. /api/events route does NOT change. Tracked as FUP-1
+      in BUG_BOUNTY.yaml.
+
+  sse_route_contract:
+    file: "src/app/api/events/route.ts"
+    invariants:
+      - "GET only. The route returns Content-Type: text/event-stream."
+      - "Unauthenticated → 401 plain-text (no JSON wrapper — keeps EventSource auto-reconnect logic simple)."
+      - "First chunk: `event: ping\\ndata: {...}\\n\\n` — confirms the stream is alive before any real event."
+      - "Heartbeat: 15s interval emits `event: ping`. Critical for proxies that close idle connections at 30-60s."
+      - "Cleanup: stream cancel() and an enqueue-after-close both invoke unsubscribe() + clearInterval(heartbeat). Hoisting these to module scope (not attached to controller) was the BB-007 prelude fix."
+      - "Cache-Control: no-cache, no-transform. X-Accel-Buffering: no (defeats nginx response buffering)."
+    do_not:
+      - "DO NOT add `Content-Encoding: gzip` — many proxies buffer compressed streams"
+      - "DO NOT skip the heartbeat — silent connections die at the first idle-timeout proxy"
+      - "DO NOT subscribe to anything other than the session user's id (cross-tenant leak)"
+
+  client_hook_contract:
+    file: "src/lib/realtime/use-realtime.ts"
+    invariants:
+      - "EventSource is created once per useEffect mount (empty dep array)"
+      - "The handler arg lives in a ref (`ref.current = handler`) so the latest closure runs without re-creating the EventSource (which would lose the connection)"
+      - "Per-event-type addEventListener — addEventListener('message', …) would NOT fire for named events"
+      - "BB-007: src.onerror checks readyState === EventSource.CLOSED and calls src.close() to prevent infinite reconnect against a 401"
+      - "JSON.parse wrapped in try/catch — a malformed payload must not break the handler chain"
+    do_not:
+      - "DO NOT put the handler in the useEffect deps — that would recreate the EventSource on every render"
+      - "DO NOT call EventSource.close() inside onerror unconditionally — that defeats the browser's transient-drop auto-reconnect"
+
+  state_machine_contract:
+    file: "src/lib/repository.ts"
+    rule: |
+      VALID_TRANSITIONS is the single source of truth for legal moves.
+      Every UPDATE consultations.status MUST go through
+      transitionStatus(...) which:
+        1. Reads current row under tx.immediate() write lock
+        2. Checks optional pre-conditions (expectedFromStatus, expectedAssigneeId)
+        3. Checks canTransition(current, requested)
+        4. UPDATEs the row + INSERTs the status_event in the same tx
+    do_not:
+      - "DO NOT add a raw UPDATE consultations.status anywhere outside transitionStatus / createConsultation / createParecerAndClose"
+      - "DO NOT remove the .immediate() — the tx must acquire the write lock at start to avoid the BB-005-class TOCTOU"
+
+# =============================================================================
+# IMPLEMENTATION ORDER — the build sequence that gets all 9 scenarios green
+# =============================================================================
+implementation_order:
+
+  - step: 1
+    name: "State-machine table"
+    files: ["src/lib/repository.ts"]
+    deliverables: ["VALID_TRANSITIONS", "canTransition", "TransitionError", "transitionStatus (with .immediate())"]
+    verifies: "PR-1, PR-2, PR-3, PR-9"
+
+  - step: 2
+    name: "Atomic parecer write"
+    files: ["src/lib/repository.ts:createParecerAndClose"]
+    pattern: "db.transaction(() => { SELECT guard; INSERT pareceres; UPDATE status; INSERT status_event; }).immediate()"
+    verifies: "PR-4, PR-5"
+
+  - step: 3
+    name: "Event bus"
+    files: ["src/lib/realtime/event-bus.ts"]
+    deliverables: ["EventBus class with subscribe/publish/reset", "globalThis cache for HMR", "snapshot-iteration in publish"]
+    verifies: "PR-7, PR-8"
+
+  - step: 4
+    name: "SSE route"
+    files: ["src/app/api/events/route.ts"]
+    deliverables: ["GET handler with auth gate", "ReadableStream<Uint8Array> + send() helper", "hoisted cleanup (unsubscribe + heartbeat)", "15s ping interval"]
+    verifies: "PR-6 (transport)"
+
+  - step: 5
+    name: "Client hook"
+    files: ["src/lib/realtime/use-realtime.ts"]
+    deliverables: ["useEffect with empty deps", "handler ref", "addEventListener per event type", "BB-007 onerror branch"]
+    verifies: "PR-6 (client)"
+
+  - step: 6
+    name: "Assign route"
+    files: ["src/app/api/consultations/[id]/assign/route.ts"]
+    deliverables:
+      - "requireRole('ESPECIALISTA')"
+      - "transitionStatus(...) with expectedFromStatus + expectedAssigneeId"
+      - "Idempotent same-user branch (PR-2)"
+      - "Conflict branch on already_assigned (PR-3)"
+      - "bus.publish to requesterId after success"
+    verifies: "PR-1, PR-2, PR-3"
+
+  - step: 7
+    name: "Pareceres route"
+    files: ["src/app/api/consultations/[id]/pareceres/route.ts"]
+    deliverables:
+      - "requireRole('ESPECIALISTA')"
+      - "parecerSchema.safeParse"
+      - "createParecerAndClose call with error mapping (not_assignee → 403, invalid_transition → 409)"
+      - "bus.publish('parecer.created') to requesterId AFTER tx commits"
+    verifies: "PR-4, PR-5, PR-6 (publish side)"
+
+  - step: 8
+    name: "Status PATCH route"
+    files: ["src/app/api/consultations/[id]/status/route.ts"]
+    deliverables:
+      - "Only CANCELADA accepted (other transitions are side-effects of /assign and /pareceres)"
+      - "Ownership snapshot via getConsultationDetail"
+      - "transitionStatus with expectedAssigneeId for ESPECIALISTA-driven cancels (defense in depth)"
+      - "Fan-out publish to BOTH requester and assignee (BB-013 fix)"
+    verifies: "PR-9 (the 'only CANCELADA exposed here' rule)"
+
+  - step: 9
+    name: "UI wire-up"
+    files:
+      - "src/app/(app)/consultations/[id]/page.tsx (Snackbar + load() on event)"
+      - "src/app/(app)/dashboard/page.tsx (load() on event)"
+    deliverables:
+      - "useRealtime((ev) => { if (ev.consultationId === params.id) { setToast(...); load(); } })"
+      - "canRegisterParecer = role===ESPECIALISTA && assignee.id===user.id && status==='EM_ANDAMENTO'"
+      - "ParecerForm disappears automatically when status becomes CONCLUIDA after re-fetch"
+    verifies: "PR-6 (visible UI feedback)"
+
+# =============================================================================
+# ANTI-PATTERNS — the regressions this contract is designed to prevent
+# =============================================================================
+anti_patterns:
+
+  publish_inside_tx:
+    smell: "bus.publish(...) called INSIDE db.transaction(() => { ... })"
+    why_bad: "If the tx rolls back, subscribers were already notified of an event that didn't happen — inconsistent state. The route layer publishes AFTER the repo function returns."
+    fix: "Only publish after the synchronous transaction call returns. createParecerAndClose returns then route publishes."
+
+  broadcast_to_all_listeners:
+    smell: "bus.publish() that walks every Set in this.listeners (no userId filter)"
+    why_bad: "Cross-tenant timing leak. Anyone watching SSE could infer when ANY parecer is created. CWE-200."
+    fix: "publish(userId, event) reads listeners.get(userId) and walks only that Set."
+
+  re_classify_after_parecer:
+    smell: "ESPECIALISTA-side re-validation of the consultation state after writing the parecer"
+    why_bad: "Adds a second source of truth for status. The DB tx + status_event already captures the transition; re-reading and re-publishing risks a duplicate event or a stale snapshot."
+    fix: "Status update IS the parecer create. One tx, one publish."
+
+  defer_sidecar_cleanup:
+    smell: "moving sidecar deletion or status_event INSERT to a background job"
+    why_bad: "Breaks atomicity. A crash between INSERT pareceres and INSERT status_event leaves an unaudited write."
+    fix: "All three operations stay inside db.transaction(...).immediate()."
+
+  trust_eventsource_to_handle_401:
+    smell: "src.onerror = () => {}  (no-op)"
+    why_bad: "BB-007 — browser EventSource auto-reconnect runs even on permanent 401, hammering the server with failing requests and burning client CPU."
+    fix: "src.onerror = () => { if (src.readyState === EventSource.CLOSED) src.close(); }"
+
+  mutate_set_while_iterating:
+    smell: "bus.publish iterates `set` directly with for-of, and a listener calls its own unsubscribe()"
+    why_bad: "PR-8 — implementation-defined behavior of Set iteration with in-flight delete; some listeners may be skipped."
+    fix: "Snapshot: `const snapshot = Array.from(set); for (const fn of snapshot) ...`"
+
+  status_update_outside_state_machine:
+    smell: "UPDATE consultations SET status='X' WHERE id=? called from a route or migration script"
+    why_bad: "Bypasses VALID_TRANSITIONS, expectedFromStatus / expectedAssigneeId guards, and the status_event audit log. PR-9 invariant is violated."
+    fix: "Always go through transitionStatus(). For initial PENDENTE INSERT, createConsultation is the only legitimate writer."
+
+  forget_heartbeat:
+    smell: "/api/events without setInterval(15000) ping"
+    why_bad: "Most reverse proxies (nginx default 60s, ELB 60s, Cloudflare 100s) close idle TCP connections. Without heartbeat, SSE feels broken intermittently."
+    fix: "send({type:'ping'}) every 15s. Client useRealtime ignores ping (no addEventListener for it)."
+
+  bind_socket_io_for_one_way_notifications:
+    smell: "import { Server } from 'socket.io' just to push parecer.created"
+    why_bad: "ADR-0004 — SSE is unidirectional and free of library dependency. socket.io adds a Node-side adapter, sticky-session requirements, and a separate sub-protocol negotiation. Not needed when client→server is HTTP-only."
+    fix: "SSE stays. Switch to socket.io only when client→server real-time messages are required (e.g., live chat)."
+
+# =============================================================================
+# FITNESS FUNCTIONS — greppable invariants, runnable via scripts/verify.ts
+# =============================================================================
+fitness_functions:
+
+  - id: FF-R1
+    invariant: "Every db.transaction in repository.ts uses .immediate()"
+    grep: "grep -nE 'db\\.transaction\\(' src/lib/repository.ts | grep -v 'tx\\.immediate'"
+    pass_when: "no match"
+    guards: "BB-005 regression (TOCTOU on parecer write)"
+
+  - id: FF-R2
+    invariant: "EventBus.publish never broadcasts — every publish call has a userId arg"
+    grep: "grep -nE 'bus\\.publish\\(' src/ -r"
+    pass_when: "every call passes a string userId as first arg, an event object as second"
+    guards: "PR-7 (cross-tenant leak)"
+
+  - id: FF-R3
+    invariant: "/api/events emits the 15s heartbeat"
+    grep: "grep -nE 'setInterval\\(' src/app/api/events/route.ts"
+    pass_when: "at least one match with 15000 as second arg"
+    guards: "PR-6 transport reliability"
+
+  - id: FF-R4
+    invariant: "useRealtime closes EventSource on permanent failure"
+    grep: "grep -nE 'EventSource\\.CLOSED' src/lib/realtime/use-realtime.ts"
+    pass_when: "at least one match (BB-007 fix)"
+    guards: "BB-007 regression"
+
+  - id: FF-R5
+    invariant: "Status UPDATEs go through the state machine"
+    grep: "grep -nE \"UPDATE consultations SET status\" src/lib/repository.ts"
+    pass_when: "every match is inside transitionStatus() OR createParecerAndClose() OR createConsultation()"
+    guards: "PR-9 (no out-of-band status writes)"
+
+  - id: FF-R6
+    invariant: "PATCH /status fans out to BOTH requester and assignee on cancel"
+    grep: "grep -nE 'bus\\.publish' src/app/api/consultations/\\[id\\]/status/route.ts"
+    pass_when: "the route's publish path constructs a Set of {requesterId, assigneeId} (BB-013)"
+    guards: "BB-013 regression"
+
+  - id: FF-R7
+    invariant: "POST /consultations + /assign publish to roleChannel('ESPECIALISTA') so the pool sees new/assigned consults in realtime (BB-017)"
+    grep: "grep -rnE \"roleChannel\\(['\\\"]ESPECIALISTA['\\\"]\\)\" src/app/api/consultations/"
+    pass_when: "at least 2 hits (create route + assign route)"
+    guards: "BB-017 regression — ESPECIALISTAs on dashboard would otherwise need F5 to see new/assigned consults"
+
+# =============================================================================
+# QUICKSTART for a fresh LLM
+# =============================================================================
+quickstart_60s:
+  - "Read docs/bdd/parecer-and-realtime.feature top to bottom."
+  - "Read this file's `scenarios` section — every Gherkin step has a code-path mapping."
+  - "Read src/lib/repository.ts:createParecerAndClose + transitionStatus. That is §2.5 atomicity in TypeScript."
+  - "Read src/app/api/events/route.ts + src/lib/realtime/{event-bus,use-realtime}.ts. That is §2.6 transport in TypeScript."
+  - "If you're adding a new event type: add it to RealtimeEvent.type union, add a publisher call site, add a client useRealtime listener (if needed). No bus change."
+  - "If you're modifying status flow: read every `anti_patterns` entry. If your change matches one, stop."
+  - "Run scripts/verify.ts (or the manual repro in docs/guide_parecer_realtime.md) — all 9 scenarios must stay green."
+
+# =============================================================================
+# REFERENCES
+# =============================================================================
+references:
+  internal:
+    - "docs/bdd/parecer-and-realtime.feature      (Gherkin contract)"
+    - "docs/guide_parecer_realtime.md             (hands-on configuration)"
+    - "docs/adr/0004-realtime.md                  (why SSE, not WebSocket)"
+    - "BUG_BOUNTY.yaml                            (BB-005, BB-007, BB-013 — regressions guarded against)"
+    - "MILESTONES.yaml M4, M5                     (acceptance evidence)"
+  external:
+    - "WHATWG HTML — Server-Sent Events (https://html.spec.whatwg.org/multipage/server-sent-events.html)"
+    - "MDN EventSource"
+    - "RFC 9110 §9.2.1 — GET is safe (assign uses POST, not GET)"
+    - "OWASP A01 Broken Access Control (assignee guard); CWE-362 TOCTOU; CWE-200 cross-tenant info leak"

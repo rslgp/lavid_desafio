@@ -68,3 +68,17 @@ Funcionalidade: Registro de parecer + notificação em tempo real
     Quando alguém tenta transicionar C para qualquer outro status
     Então transitionStatus lança TransitionError(code=invalid_transition)
     E o banco rejeita via state-machine table + CHECK constraint (defense in depth)
+
+  # ─── BB-017 — pool fan-out (ESPECIALISTAs viewing the dashboard) ────────
+  Cenário: ESPECIALISTAs veem nova teleconsultoria aparecer em tempo real
+    Dado que E1 e E2 estão com SSE conectado em /api/events (subscritos a role:ESPECIALISTA)
+    Quando S1 envia POST /api/consultations criando uma nova consulta
+    Então em < 2s ambos E1 e E2 recebem "consultation.updated"
+    E o dashboard de ambos re-fetcha e mostra a nova linha PENDENTE sem F5
+
+  Cenário: ESPECIALISTAs veem consulta sair da pool quando um par atribui
+    Dado que E1 e E2 estão com SSE conectado e E2 vê C como PENDENTE
+    Quando E1 envia POST /api/consultations/C/assign
+    Então em < 2s E2 recebe "consultation.updated" (via role:ESPECIALISTA)
+    E o dashboard de E2 re-fetcha; C desaparece da lista (BB-001 visibility scoping)
+    E o próprio E1 também recebe via role channel (atualiza outras abas)

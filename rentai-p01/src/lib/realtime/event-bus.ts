@@ -1,12 +1,28 @@
 // In-process pub/sub for SSE notifications. Single-instance only — production
-// would swap this for Redis pub/sub or a message broker. Subscribers receive
-// only events for their userId.
+// would swap this for Redis pub/sub or a message broker.
+//
+// Channel key convention (BB-017):
+//   - `<user-uuid>`        — private: events targeting one user (parecer.created
+//                            to the requester, /assign confirmation to requester).
+//   - `role:<ROLE>`        — pool: events that should fan out to every connected
+//                            user of a given role. Used today for
+//                            `consultation.updated` on create + /assign so that
+//                            ESPECIALISTAs viewing the dashboard see new
+//                            PENDENTE consults appear and assigned ones drop
+//                            from the pool without manual refresh.
+// Helpers below make the convention type-safe at the call sites.
+import type { Role } from '@/types/domain';
+
 type Listener = (event: RealtimeEvent) => void;
 
 export interface RealtimeEvent {
   type: 'parecer.created' | 'consultation.updated';
   consultationId: string;
   at: string;
+}
+
+export function roleChannel(role: Role): string {
+  return `role:${role}`;
 }
 
 class EventBus {

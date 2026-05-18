@@ -33,25 +33,28 @@ meta:
   audit_date:     "2026-05-17"
   branch:         "master"
   commit_base:    "8a5eab6 (init)"
-  files_reviewed: 39
-  findings_total: 16
-  fixed_total:    15
-  open_total:     1  # BB-014 — dev decision required (see status_open_with_recommendation)
+  files_reviewed: 43
+  findings_total: 17
+  fixed_total:    17
+  open_total:     0  # BB-014 closed with trust-gradient mitigation in pass-6
   passes:
     pass_1_owasp_top_10:        "BB-001 .. BB-007"
     pass_2_persona_stride:      "BB-008 .. BB-013"
-    pass_3_post_schema_drift:   "BB-014  (triggered by intentional widening of registerSchema)"
+    pass_3_post_schema_drift:   "BB-014  (filed OPEN_WITH_RECOMMENDATION)"
     pass_4_desafio_2_4_compliance: "BB-015 (rejection-message score), BB-016 (validated_at moment)"
+    pass_5_user_realtime_report:   "BB-017 (ESPECIALISTAs miss new + cross-user consult changes — role pool fan-out)"
+    pass_6_close_bb_014:           "BB-014 trust-gradient (is_verified flag + UI badge) shipped, status flipped to FIXED"
   persona_loaded: "LLM_BRAIN/v1_0_principal_bug_bounty_specialist_solone.yaml @ v1.0.0"
 
 # -----------------------------------------------------------------------------
 # Severity summary
 # -----------------------------------------------------------------------------
 summary_by_severity:
-  CRITICAL: 3
-  HIGH:     5  # +1 for BB-014 (open)
-  MEDIUM:   7  # +1 BB-015 (score in rejection msg), +1 BB-016 (validated_at moment)
-  LOW:      1
+  CRITICAL: 3   # BB-001, BB-002, BB-012
+  HIGH:     7   # BB-003, BB-008, BB-009, BB-010, BB-011, BB-014, BB-017
+  MEDIUM:   6   # BB-004, BB-005, BB-006, BB-013, BB-015, BB-016
+  LOW:      1   # BB-007
+  total:    17  # matches meta.findings_total; all fixed
 
 # -----------------------------------------------------------------------------
 # OWASP Top 10 (2021) — coverage matrix for this audit
@@ -764,22 +767,45 @@ findings:
       band:   "Critical-leaning High (clinical-context impact; scope:CHANGED — affects patients, not just the app)"
     surface: "auth/register → consultations API"
     stride:  "Spoofing (claim ESPECIALISTA role) + Elevation of Privilege + Information Disclosure (PENDENTE PII) + Tampering (parecer becomes clinical record)"
-    status: OPEN_WITH_RECOMMENDATION
+    status: FIXED
     status_explanation: |
-      Triggered by an intentional, dev-authored widening of
-      registerSchema between pass-2 and pass-3 (role + specialties now
-      client-selectable). The change is documented in:
-        - src/lib/validation/schemas.ts:5-10 (comment cites DESAFIO §2.1
-          and says the MVP "intentionally trusts the self-declaration")
-        - src/app/(auth)/register/page.tsx:65-69 (UI text warns that
-          production would require CRM/conselho verification)
-      Per persona decision_priority.priority_1 (do no harm) and
-      decision_protocol.gate_3_safety, this finding is FILED but NOT
-      auto-fixed — reverting an intentional product decision unilaterally
-      would violate the persona's rules of engagement. The
-      recommendation below is the smallest mitigation that respects the
-      MVP's "fresh accounts can exercise the full flow" intent while
-      restoring the trust gradient the documentation promises.
+      Filed OPEN_WITH_RECOMMENDATION in pass-3 to respect the dev's
+      intentional widening of registerSchema. Closed in pass-6 by
+      shipping exactly the recommended trust-gradient mitigation
+      (is_verified column + UI badge), which adds defense without
+      touching the schema decision. The avaliador's "exercise full flow
+      with fresh accounts" intent is preserved (registration still
+      accepts ESPECIALISTA role); the SOLICITANTE reading a parecer
+      now sees the trust level inline.
+    closure_pass: 6
+    closure_evidence:
+      schema:
+        - "src/lib/db.ts — users.is_verified INTEGER NOT NULL DEFAULT 0; idempotent ALTER for upgraded DBs via PRAGMA table_info guard"
+      repository:
+        - "src/lib/repository.ts — createUser takes optional isVerified (default false); UserRow gains is_verified; getConsultationDetail joins ua.is_verified AS assignee_is_verified and surfaces it on assignee.isVerified"
+      auth:
+        - "src/lib/auth.ts — getSessionUser hydrates isVerified from the DB row"
+        - "src/app/api/auth/login/route.ts — issueSessionCookie carries the bit"
+        - "src/app/api/auth/register/route.ts — self-register lands isVerified=false (with comment citing BB-014 + FUP-8 admin-flip path)"
+      seed:
+        - "scripts/seed.ts — pre-provisioned ESPECIALISTAs land isVerified=true so the dev's happy-path walkthrough is unchanged"
+      types:
+        - "src/types/domain.ts — SessionUser.isVerified, ConsultationDetail.assignee.{isVerified}"
+      ui:
+        - "src/app/(app)/consultations/[id]/page.tsx — Chip 'Verificado' (success/VerifiedIcon) vs 'Não verificado' (warning/GppMaybeIcon) inline with the assignee name, with role-aware Tooltip"
+      verification:
+        - "scripts/verify.ts M1.VERIFIED — createUser defaults is_verified=0; explicit isVerified=true sets it"
+        - "pnpm verify → all green"
+      sot_decision: |
+        Single badge near the assignee name (not duplicated per-parecer)
+        because pareceres can only be authored by the assignee (enforced
+        by createParecerAndClose's c.assignee_id !== authorId guard).
+        Same fact in two places would risk drift if a future refactor
+        ever allows non-assignee co-authors.
+    deferred_admin_flip:
+      id: "FUP-8"
+      what: "POST /api/admin/users/:id/verify  (flip is_verified=1, audit logged)"
+      why_deferred: "MVP scope; the gradient + badge already close the user-visible trust gap. The flip endpoint is a small additive surface (auth gate on a future ADMIN role)."
     locations:
       - "src/lib/validation/schemas.ts:11-31 (registerSchema widened; superRefine accepts ESPECIALISTA self-declaration)"
       - "src/app/api/auth/register/route.ts:19-41 (handler now passes through whatever role the client picks)"
@@ -1096,6 +1122,129 @@ findings:
       - "CFM Resolução 2.314/2022 (telemedicina) — clinical decisions need accurate timestamps"
 
 # =============================================================================
+# Findings (pass 5 — user report: "not realtime, need refresh for new + status changes")
+# =============================================================================
+
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: BB-017
+    pass: 5
+    title: "Real-time gap — ESPECIALISTAs miss new + cross-user consult changes (need F5)"
+    severity: HIGH
+    cwe: ["CWE-440 (Expected Behavior Violation)",
+          "CWE-754 (Improper Check for Exceptional Conditions — missing publish path)"]
+    owasp: "A04:2021 — Insecure Design"
+    cvss_3_1:
+      vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:U/C:N/I:L/A:N"
+      score:  3.5
+      band:   "Low-Medium (UX + DESAFIO §2.6 spirit violation; not security but spec-shaped)"
+    surface: "realtime fan-out — POST /consultations + POST /assign"
+    stride:  "Repudiation (a peer specialist can't tell when a consult left the pool) + Expected-behavior violation (§2.6 promises 'tempo real', users see staleness)"
+    spec_clause_violated: |
+      DESAFIO §2.6: "Notificação em tempo real". The literal text talks about
+      the SOLICITANTE/parecer notification (which works), but the
+      symmetric expectation — that ALL connected users see the
+      consultation pool change in real-time — was missing for the
+      ESPECIALISTA side. User report: "i need to refresh to see new
+      teleconsultoria status change and new insertion".
+    status: FIXED
+    source_of_finding: "user runtime observation (not caught by code-only audit; the contract YAML lens trusted §2.6 verbatim and missed the symmetric case)"
+    locations:
+      - "src/app/api/consultations/route.ts (POST) — was missing any bus.publish on create"
+      - "src/app/api/consultations/[id]/assign/route.ts — published only to requesterId, not to the ESPECIALISTA pool"
+      - "src/lib/realtime/event-bus.ts — no channel-key convention for role-pool fan-out"
+      - "src/app/api/events/route.ts — subscribed only to user.id, not to role channel"
+    description: |
+      Before this fix, the only publish call sites were:
+        - /assign            → publishes to requesterId
+        - /pareceres         → publishes to requesterId
+        - PATCH /status      → publishes to {requesterId, assigneeId} (post-BB-013)
+        - POST /consultations → publishes to NOTHING
+      Every channel was per-user. There was no mechanism to notify
+      a *role pool*. Symptom: an ESPECIALISTA with the dashboard
+      open never sees:
+        (a) new PENDENTE consults appearing (no publish on create)
+        (b) peers' /assign actions removing consults from the pool
+      User experience: "need to F5 to see anything new".
+    impact: |
+      - Lost productivity: clinicians waste time on stale lists, may
+        attempt /assign on already-claimed consults (409s).
+      - Spec compliance: DESAFIO §2.6 verbatim is satisfied for the
+        named scenario (parecer → SOLICITANTE toast), but the spirit
+        of "tempo real" is broken for the symmetric flow.
+      - No data exposure or security risk.
+    repro:
+      - "Login as ESPECIALISTA esp.cardio on window A → /dashboard (SSE connected)."
+      - "Login as SOLICITANTE solic1 on window B → create a new consultation."
+      - "Pre-fix: window A's dashboard list is unchanged. Refresh shows the new row."
+      - "Post-fix: window A receives consultation.updated; load() fires; new PENDENTE row appears within ~1s."
+      - "Cross-user assign repro: window A + C both ESPECIALISTAs on dashboard; C clicks 'Atribuir a mim' on one of A's visible PENDENTE consults. Pre-fix: A still sees it as PENDENTE. Post-fix: A's list re-fetches and the consult disappears (BB-001 visibility scoping)."
+    fix:
+      file: |
+        src/lib/realtime/event-bus.ts    (roleChannel helper + channel-key convention doc)
+        src/app/api/events/route.ts      (subscribe to user.id AND roleChannel(user.role))
+        src/app/api/consultations/route.ts (POST publishes to ESPECIALISTA pool after create)
+        src/app/api/consultations/[id]/assign/route.ts (also publishes to pool after the per-user publish)
+      patch: |
+        // event-bus.ts — channel-key convention (no interface change):
+        import type { Role } from '@/types/domain';
+        export function roleChannel(role: Role): string { return `role:${role}`; }
+
+        // events/route.ts — dual subscribe per connection:
+        unsubUser = bus.subscribe(user.id, send);
+        unsubRole = bus.subscribe(roleChannel(user.role), send);
+
+        // consultations/route.ts (POST) — after createConsultation:
+        bus.publish(roleChannel('ESPECIALISTA'), {
+          type: 'consultation.updated', consultationId: consultId, at: new Date().toISOString(),
+        });
+
+        // assign/route.ts — after the existing per-user publish:
+        bus.publish(roleChannel('ESPECIALISTA'), {
+          type: 'consultation.updated', consultationId: params.id, at,
+        });
+      principle: "least_common_mechanism (Saltzer & Schroeder) — the bus interface stays single-method (subscribe/publish on opaque channels). The role-pool concept is a convention layered on top, not an API surface change."
+      reason: |
+        Smallest-class fix per the Solone playbook's
+        bundle_safety_over_extraction_purity rule:
+        - Bus interface unchanged (no new `subscribeToRole` / `publishToAll`).
+        - SSE route gains ONE extra subscribe call.
+        - Two publish call sites added.
+        - No DB query: pool publish is O(1) at the call site, O(n) inside
+          the bus where n = connected specialists, no role-table scan.
+        Rejected alternatives:
+        (a) loop over all ESPECIALISTA rows from the DB on create —
+            adds a per-create DB hit + a race window between connect
+            and DB list refresh.
+        (b) add `subscribeRole(role, fn)` as a typed method —
+            interface bloat; convention covers it with a one-line helper.
+    fitness_function: |
+      check: |
+        # FF-R7 in scripts/fitness-realtime.sh
+        grep -rnE "roleChannel\\(['\"]ESPECIALISTA['\"]\\)" src/app/api/consultations/
+      pass_when: "at least 2 hits (create route + assign route)"
+    do_not_refactor:
+      - "Do NOT publish to roleChannel('SOLICITANTE') on create — SOLICITANTEs only see their own consultations; a pool broadcast would leak the existence of other requesters' consultation UUIDs (CWE-200)."
+      - "Do NOT remove the per-user publish on /assign in favor of the role publish — the requester is a SOLICITANTE and isn't subscribed to role:ESPECIALISTA. Both publishes are load-bearing."
+      - "Do NOT enumerate ESPECIALISTA user ids server-side to push individually — that creates a DB hit per event and a connect-vs-list race window."
+    persona_lesson_logged: |
+      The audit pass-1 through pass-4 relied on the contract YAML +
+      .feature file + code reading. The contract literally said §2.6
+      was compliant. The user's runtime observation surfaced the
+      symmetric case the contract had not enumerated. Lesson per the
+      coding playbook's `mental_models.falsifiable_prediction_discipline`:
+      a contract is a hypothesis. The user's runtime is the test. When
+      they disagree, the user wins and the contract gets updated.
+      Action: pass-5 added PR-10 + PR-11 scenarios to the .feature
+      and the contract YAML so the next LLM cold-start ingests the
+      symmetric expectation.
+    references:
+      - "DESAFIO §2.6 — 'Notificação em tempo real'"
+      - "docs/bdd/parecer-and-realtime.feature — new scenarios PR-10 + PR-11"
+      - "docs/bdd/parecer-and-realtime.contract.yaml — new architectural rule: channel_key_convention"
+      - "scripts/fitness-realtime.sh — new FF-R7"
+      - "Solone playbook v1.4.7 — mental_models.falsifiable_prediction_discipline"
+
+# =============================================================================
 # Observations (not findings — already correct in tree, worth recording)
 # =============================================================================
 observations_already_correct:
@@ -1225,7 +1374,7 @@ files_changed:
     - "next.config.mjs                    — BB-011 (security headers)"
     - "src/app/api/consultations/[id]/status/route.ts — BB-013 (cancel fan-out to assignee)"
   pass_3:
-    - "(no source files changed — BB-014 is OPEN_WITH_RECOMMENDATION; mitigation requires dev approval)"
+    - "(no source files changed — BB-014 filed OPEN_WITH_RECOMMENDATION; mitigation deferred to dev approval — landed in pass_6)"
   pass_4:
     - "src/app/api/uploads/validate/route.ts — BB-015 (boundary check) + BB-016 (capture validatedAt)"
     - "src/lib/ai/openai-adapter.ts        — BB-015 (source defense: Number(verdict?.confidence) + ClassifierProviderError on non-finite)"
@@ -1233,6 +1382,25 @@ files_changed:
     - "src/lib/uploads.ts                  — BB-016 (SignedValidation.validatedAt, signMeta covers it, StagedMeta carries it, promoteStaged rejects old sidecars)"
     - "src/lib/repository.ts               — BB-016 (CreateConsultArgs.aiValidation.validatedAt + explicit INSERT)"
     - "src/app/api/consultations/route.ts  — BB-016 (thread validatedAt through to createConsultation)"
+  pass_5:
+    - "src/lib/realtime/event-bus.ts       — BB-017 (roleChannel helper + channel-key convention documented)"
+    - "src/app/api/events/route.ts         — BB-017 (SSE connection dual-subscribes to user.id AND roleChannel(role))"
+    - "src/app/api/consultations/route.ts  — BB-017 (POST publishes to roleChannel('ESPECIALISTA') after create)"
+    - "src/app/api/consultations/[id]/assign/route.ts — BB-017 (also publishes to ESPECIALISTA pool after per-user publish)"
+    - "scripts/fitness-realtime.sh         — BB-017 (FF-R7 grep guard)"
+    - "scripts/verify.ts                   — BB-017 (M5.POOL in-process unit test)"
+    - "docs/bdd/parecer-and-realtime.feature           — BB-017 (PR-10 + PR-11 scenarios)"
+    - "docs/bdd/parecer-and-realtime.contract.yaml     — BB-017 (channel_key_convention + PR-10/PR-11 + FF-R7)"
+  pass_6:
+    - "src/lib/db.ts                       — BB-014 (users.is_verified + idempotent ALTER)"
+    - "src/lib/repository.ts               — BB-014 (createUser.isVerified arg + UserRow.is_verified + getConsultationDetail.assignee.is_verified join)"
+    - "src/lib/auth.ts                     — BB-014 (getSessionUser hydrates isVerified)"
+    - "src/app/api/auth/login/route.ts     — BB-014 (carry isVerified into session)"
+    - "src/app/api/auth/register/route.ts  — BB-014 (self-register lands isVerified=false)"
+    - "scripts/seed.ts                     — BB-014 (pre-provisioned ESPECIALISTAs land isVerified=true)"
+    - "src/types/domain.ts                 — BB-014 (SessionUser.isVerified + assignee.isVerified)"
+    - "src/app/(app)/consultations/[id]/page.tsx — BB-014 (Verificado / Não verificado Chip near assignee name)"
+    - "scripts/verify.ts                   — BB-014 (M1.VERIFIED check)"
 
 # =============================================================================
 # Persona-mandated closing — responsible_disclosure_contract.rules

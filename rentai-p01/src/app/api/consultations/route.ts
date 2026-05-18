@@ -5,6 +5,7 @@ import { createConsultation, listConsultationsFor } from '@/lib/repository';
 import { uuid } from '@/lib/db';
 import { promoteStaged, discardAttachment } from '@/lib/uploads';
 import { ERR, toResponse } from '@/lib/errors';
+import { bus, roleChannel } from '@/lib/realtime/event-bus';
 
 export const runtime = 'nodejs';
 
@@ -82,6 +83,16 @@ export async function POST(req: NextRequest) {
       await discardAttachment(promoted.storagePath).catch(() => {});
       throw e;
     }
+
+    // BB-017 — fan out to the ESPECIALISTA pool so connected specialists
+    // see the new PENDENTE row appear on their dashboard without
+    // refreshing. Per-user routing was the only existing mechanism;
+    // the role channel is the smallest extension that closes the gap.
+    bus.publish(roleChannel('ESPECIALISTA'), {
+      type: 'consultation.updated',
+      consultationId: consultId,
+      at: new Date().toISOString(),
+    });
 
     return NextResponse.json({ id: consultId }, { status: 201 });
   } catch (e) {

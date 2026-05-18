@@ -69,6 +69,7 @@ async function loadApp() {
     validateUpload: svc.validateUpload,
     ApiError: errs.ApiError,
     bus: rt.bus,
+    roleChannel: rt.roleChannel,
   };
 }
 
@@ -208,6 +209,41 @@ suites.push({
           specialties: [],
         });
         assert.equal(espWithoutSpec.success, false, 'ESPECIALISTA without specialties must fail');
+      },
+    },
+    {
+      // BB-014 trust gradient. Self-registered users (createUser without
+      // isVerified) land as is_verified=0; explicit isVerified=true (used
+      // by scripts/seed.ts for the pre-provisioned ESPECIALISTAs) lands
+      // as is_verified=1. The chip on the consultation detail page reads
+      // SessionUser.isVerified / assignee.isVerified to render
+      // "Verificado" vs "Não verificado".
+      id: 'M1.VERIFIED',
+      description: 'createUser defaults is_verified=0; explicit isVerified=true sets it; SessionUser carries the bit (BB-014)',
+      run: async ({ createUser, findUserByEmail, hashPassword }) => {
+        // Default path — self-register style.
+        const defaultId = createUser({
+          email: 'unverified@test.local',
+          passwordHash: await hashPassword('p'),
+          role: 'ESPECIALISTA',
+          fullName: 'Unverified',
+          specialties: ['CARDIOLOGIA'],
+        });
+        const u1 = findUserByEmail('unverified@test.local');
+        assert.equal(u1?.is_verified, 0, 'default createUser must produce is_verified=0');
+        assert.equal(u1?.id, defaultId);
+
+        // Explicit verified — seed style.
+        createUser({
+          email: 'verified@test.local',
+          passwordHash: await hashPassword('p'),
+          role: 'ESPECIALISTA',
+          fullName: 'Verified',
+          specialties: ['CARDIOLOGIA'],
+          isVerified: true,
+        });
+        const u2 = findUserByEmail('verified@test.local');
+        assert.equal(u2?.is_verified, 1, 'isVerified=true must produce is_verified=1');
       },
     },
   ],
@@ -651,6 +687,63 @@ suites.push({
       run: ({ bus }) => {
         bus.reset();
         bus.publish('nobody', { type: 'parecer.created', consultationId: 'c', at: 'now' });
+      },
+    },
+    {
+      // BB-017 — role-pool fan-out. Verifies PR-10/PR-11 at the bus level:
+      // a publish to roleChannel('ESPECIALISTA') reaches every subscriber
+      // of that channel and ONLY those subscribers — SOLICITANTEs
+      // subscribed to their own channel (or to role:SOLICITANTE) do NOT
+      // receive ESPECIALISTA pool events.
+      id: 'M5.POOL',
+      description: 'roleChannel pool fan-out delivers to role subscribers only (BB-017)',
+      run: ({ bus, roleChannel }) => {
+        bus.reset();
+        const seenE1: any[] = [];
+        const seenE2: any[] = [];
+        const seenS1: any[] = [];
+        const seenS1Role: any[] = [];
+        // Mirror the SSE route wiring: each user subscribes to user.id AND roleChannel(role).
+        const offE1U = bus.subscribe('e1', (e) => seenE1.push(e));
+        const offE1R = bus.subscribe(roleChannel('ESPECIALISTA'), (e) => seenE1.push(e));
+        const offE2U = bus.subscribe('e2', (e) => seenE2.push(e));
+        const offE2R = bus.subscribe(roleChannel('ESPECIALISTA'), (e) => seenE2.push(e));
+        const offS1U = bus.subscribe('s1', (e) => seenS1.push(e));
+        const offS1R = bus.subscribe(roleChannel('SOLICITANTE'), (e) => seenS1Role.push(e));
+
+        // POST /consultations style: pool publish, no per-user.
+        bus.publish(roleChannel('ESPECIALISTA'), {
+          type: 'consultation.updated',
+          consultationId: 'c-new',
+          at: 'now',
+        });
+
+        assert.equal(seenE1.length, 1, 'E1 must receive the pool event via role channel');
+        assert.equal(seenE2.length, 1, 'E2 must receive the pool event via role channel');
+        assert.equal(seenS1.length, 0, 'S1 must NOT receive ESPECIALISTA pool events on private channel');
+        assert.equal(
+          seenS1Role.length,
+          0,
+          'S1 must NOT receive ESPECIALISTA pool events even if subscribed to role:SOLICITANTE',
+        );
+
+        // /assign style: dual publish — per-user requester + pool ESPECIALISTA.
+        bus.publish('s1', {
+          type: 'consultation.updated',
+          consultationId: 'c-assigned',
+          at: 'now',
+        });
+        bus.publish(roleChannel('ESPECIALISTA'), {
+          type: 'consultation.updated',
+          consultationId: 'c-assigned',
+          at: 'now',
+        });
+
+        assert.equal(seenS1.length, 1, 'S1 must receive the per-user event after /assign');
+        assert.equal(seenE1.length, 2, 'E1 must receive the pool event after /assign');
+        assert.equal(seenE2.length, 2, 'E2 must receive the pool event after /assign');
+
+        offE1U(); offE1R(); offE2U(); offE2R(); offS1U(); offS1R();
       },
     },
   ],

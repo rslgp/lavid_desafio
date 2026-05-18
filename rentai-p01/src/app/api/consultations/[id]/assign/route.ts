@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireRole } from '@/lib/auth';
 import { getConsultationDetail, getRequesterIdOf, transitionStatus, TransitionError } from '@/lib/repository';
 import { ERR, toResponse } from '@/lib/errors';
-import { bus } from '@/lib/realtime/event-bus';
+import { bus, roleChannel } from '@/lib/realtime/event-bus';
 
 export const runtime = 'nodejs';
 
@@ -46,13 +46,25 @@ export async function POST(_req: NextRequest, { params }: { params: { id: string
     // Notify the requester. getRequesterIdOf is cheap and avoids loading the
     // full detail just for one id.
     const requesterId = getRequesterIdOf(params.id);
+    const at = new Date().toISOString();
     if (requesterId) {
       bus.publish(requesterId, {
         type: 'consultation.updated',
         consultationId: params.id,
-        at: new Date().toISOString(),
+        at,
       });
     }
+    // BB-017 — fan out to the ESPECIALISTA pool so other connected
+    // specialists see this consult leave the PENDENTE pool (BB-001
+    // visibility scoping kicks in on their next load() and the row
+    // disappears from their dashboard list). Includes the acting
+    // ESPECIALISTA so their own dashboard list updates if they have
+    // it open in another tab.
+    bus.publish(roleChannel('ESPECIALISTA'), {
+      type: 'consultation.updated',
+      consultationId: params.id,
+      at,
+    });
     return NextResponse.json({ ok: true });
   } catch (e) {
     return toResponse(e);

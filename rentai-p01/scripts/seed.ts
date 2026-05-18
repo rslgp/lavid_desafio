@@ -28,6 +28,11 @@ async function main() {
       role: u.role,
       fullName: u.fullName,
       specialties: (u.specialties as any) ?? [],
+      // BB-014 — seeded ESPECIALISTAs land verified so the avaliador's
+      // happy-path walkthrough is unchanged. Self-registered ESPs (via
+      // POST /api/auth/register) get isVerified=0 by default and the
+      // SOLICITANTE UI surfaces a "Não verificado" chip on the assignee.
+      isVerified: u.role === 'ESPECIALISTA',
     });
     console.log(`[seed] created ${u.role} ${u.email} (${id.slice(0, 8)})`);
   }

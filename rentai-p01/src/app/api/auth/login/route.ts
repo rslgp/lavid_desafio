@@ -31,6 +31,7 @@ export async function POST(req: NextRequest) {
       role: user.role,
       fullName: user.full_name,
       specialties: JSON.parse(user.specialties) as Specialty[],
+      isVerified: !!user.is_verified,
     });
     return NextResponse.json({ id: user.id });
   } catch (e) {

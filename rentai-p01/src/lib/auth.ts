@@ -72,9 +72,9 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     const { payload } = await jwtVerify(raw, SECRET);
     const p = payload as unknown as JwtPayload;
     const row = db
-      .prepare('SELECT id, email, role, full_name, specialties FROM users WHERE id = ?')
+      .prepare('SELECT id, email, role, full_name, specialties, is_verified FROM users WHERE id = ?')
       .get(p.sub) as
-      | { id: string; email: string; role: Role; full_name: string; specialties: string }
+      | { id: string; email: string; role: Role; full_name: string; specialties: string; is_verified: number }
       | undefined;
     if (!row) return null;
     return {
@@ -83,6 +83,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
       role: row.role,
       fullName: row.full_name,
       specialties: parseSpecialties(row.specialties),
+      isVerified: !!row.is_verified,
     };
   } catch {
     return null;

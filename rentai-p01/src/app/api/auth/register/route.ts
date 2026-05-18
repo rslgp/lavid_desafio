@@ -59,6 +59,10 @@ export async function POST(req: NextRequest) {
       fullName: parsed.data.fullName,
       role,
       specialties,
+      // BB-014 — self-registered users land unverified by default. Seeded
+      // ESPECIALISTAs land verified via scripts/seed.ts. Verification flip
+      // would be an admin-only path (out of MVP scope; tracked as FUP-8).
+      isVerified: false,
     });
 
     return NextResponse.json({ id }, { status: 201 });
