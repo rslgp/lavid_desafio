@@ -515,3 +515,46 @@ export function getRequesterIdOf(consultationId: string): string | null {
     | undefined;
   return r?.requester_id ?? null;
 }
+
+/**
+ * Compact lookup for realtime fan-out: returns both principals' ids and
+ * display names in a single round-trip so notify.* helpers don't need to
+ * load the full ConsultationDetail just to write a toast.
+ */
+export function getConsultationPrincipals(
+  consultationId: string,
+): {
+  requesterId: string;
+  requesterName: string;
+  assigneeId: string | null;
+  assigneeName: string | null;
+  specialty: Specialty;
+} | null {
+  const row = db
+    .prepare(
+      `SELECT c.requester_id, c.assignee_id, c.specialty,
+              ur.full_name AS requester_name,
+              ua.full_name AS assignee_name
+       FROM consultations c
+       JOIN users ur ON ur.id = c.requester_id
+       LEFT JOIN users ua ON ua.id = c.assignee_id
+       WHERE c.id = ?`,
+    )
+    .get(consultationId) as
+    | {
+        requester_id: string;
+        assignee_id: string | null;
+        specialty: Specialty;
+        requester_name: string;
+        assignee_name: string | null;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    requesterId: row.requester_id,
+    requesterName: row.requester_name,
+    assigneeId: row.assignee_id,
+    assigneeName: row.assignee_name,
+    specialty: row.specialty,
+  };
+}

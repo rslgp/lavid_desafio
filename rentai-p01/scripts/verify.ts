@@ -659,7 +659,12 @@ suites.push({
         const seenB: any[] = [];
         const offA = bus.subscribe('userA', (e) => seenA.push(e));
         const offB = bus.subscribe('userB', (e) => seenB.push(e));
-        bus.publish('userA', { type: 'parecer.created', consultationId: 'c1', at: 'now' });
+        bus.publish('userA', {
+          type: 'parecer.created',
+          consultationId: 'c1',
+          authorName: 'Dra. Teste',
+          at: 'now',
+        });
         offA();
         offB();
         assert.equal(seenA.length, 1);
@@ -677,7 +682,12 @@ suites.push({
           offA();
         });
         bus.subscribe('u', () => seen.push('B'));
-        bus.publish('u', { type: 'consultation.updated', consultationId: 'c', at: 'now' });
+        bus.publish('u', {
+          type: 'consultation.cancelled',
+          consultationId: 'c',
+          actorName: 'tester',
+          at: 'now',
+        });
         assert.deepEqual(seen, ['A', 'B'], 'B must still fire even after A unsubscribed');
       },
     },
@@ -686,7 +696,12 @@ suites.push({
       description: 'publish to unknown user is a no-op (no throw)',
       run: ({ bus }) => {
         bus.reset();
-        bus.publish('nobody', { type: 'parecer.created', consultationId: 'c', at: 'now' });
+        bus.publish('nobody', {
+          type: 'parecer.created',
+          consultationId: 'c',
+          authorName: 'Dra. Teste',
+          at: 'now',
+        });
       },
     },
     {
@@ -713,8 +728,10 @@ suites.push({
 
         // POST /consultations style: pool publish, no per-user.
         bus.publish(roleChannel('ESPECIALISTA'), {
-          type: 'consultation.updated',
+          type: 'consultation.created',
           consultationId: 'c-new',
+          specialty: 'CARDIOLOGIA',
+          requesterName: 'Dr. Test',
           at: 'now',
         });
 
@@ -729,13 +746,15 @@ suites.push({
 
         // /assign style: dual publish — per-user requester + pool ESPECIALISTA.
         bus.publish('s1', {
-          type: 'consultation.updated',
+          type: 'consultation.assigned',
           consultationId: 'c-assigned',
+          assigneeName: 'Dr. Test',
           at: 'now',
         });
         bus.publish(roleChannel('ESPECIALISTA'), {
-          type: 'consultation.updated',
+          type: 'consultation.assigned',
           consultationId: 'c-assigned',
+          assigneeName: 'Dr. Test',
           at: 'now',
         });
 

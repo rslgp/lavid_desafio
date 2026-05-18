@@ -6,6 +6,7 @@ import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafety';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { SessionUser } from '@/types/domain';
+import { NotificationCenter } from '@/components/realtime/NotificationCenter';
 
 export default function AppShell({
   user,
@@ -58,6 +59,14 @@ export default function AppShell({
       <Container maxWidth="lg" sx={{ py: 4 }}>
         {children}
       </Container>
+      {/*
+        Realtime toasts: mounted once at the shell so a dashboard view, a
+        detail view, and the new-consultation form all share one snackbar
+        surface. NotificationCenter self-mutes when the viewer is already
+        on the affected consult's detail page (de-dup against the page's
+        own state-change UI).
+      */}
+      <NotificationCenter viewer={user.role} />
     </>
   );
 }

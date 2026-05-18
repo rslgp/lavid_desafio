@@ -174,11 +174,16 @@ conselho profissional (ver §5 e `docs/threat-model.md` §4).
 4. **Demo de rejeição**: tente de novo com [`samples/foto-selfie-aleatoria.pdf`](samples/foto-selfie-aleatoria.pdf)
    — o backend rejeita com 422 e exibe o score (~0.43) na UI.
 5. Abra uma 2ª janela anônima e logue como **Especialista** `esp.cardio@hospital.local` / `rentai123`.
+   Assim que a janela do Solicitante criar a consulta, um **toast "Nova teleconsultoria"**
+   aparece aqui (sem refresh) — clique **Abrir** para ir direto ao detalhe.
 6. No dashboard, a nova consulta aparece como **Pendente**. Clique **Ver detalhes**.
    A consulta segue Pendente — sem mutação de estado em GET. Clique **Atribuir a mim**
    para tomá-la (POST `/api/consultations/:id/assign`); o status vira **Em andamento** e
-   o solicitante é notificado por SSE.
-7. Clique **Registrar parecer**, escreva e submeta.
+   o solicitante recebe um toast **"Sua consulta foi aceita"** sem refresh.
+7. Clique **Registrar parecer**, escreva e submeta. O solicitante recebe um toast
+   **"Parecer registrado"** em tempo real.
+8. (Opcional) Pelo solicitante, clique **Cancelar** numa consulta em andamento — o
+   especialista recebe o toast **"Teleconsultoria cancelada"** com o nome do ator.
 8. Volte à janela do Solicitante — toast em tempo real *"Você recebeu um novo parecer"*
    aparece sem reload; o status mudou para **Concluída**.
 9. Clique **Exportar PDF** → download do resumo.

@@ -19,13 +19,14 @@ import { StatusTimeline } from '@/components/domain/StatusTimeline';
 import { ScoreBadge } from '@/components/domain/ScoreBadge';
 import { ParecerForm } from '@/components/domain/ParecerForm';
 import { useRealtime } from '@/lib/realtime/use-realtime';
+import { describeEvent, type EventDescriptor } from '@/lib/realtime/copy';
 import { formatDateTime, formatRelative } from '@/lib/format';
 
 export default function ConsultationDetailPage({ params }: { params: { id: string } }) {
   const router = useRouter();
   const [data, setData] = React.useState<ConsultationDetail | null>(null);
   const [user, setUser] = React.useState<SessionUser | null>(null);
-  const [toast, setToast] = React.useState<string | null>(null);
+  const [toast, setToast] = React.useState<EventDescriptor | null>(null);
   const [err, setErr] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [confirmCancel, setConfirmCancel] = React.useState(false);
@@ -51,11 +52,18 @@ export default function ConsultationDetailPage({ params }: { params: { id: strin
 
   React.useEffect(() => { void load(); }, [load]);
 
+  // Inline confirmation on the detail page: the user already sees the
+  // data refresh (status chip, parecer list, assignee field), so the
+  // toast just confirms what changed. Copy comes from the same SOT as
+  // the app-shell NotificationCenter — both surfaces never drift.
+  // NotificationCenter is mounted in AppShell and self-mutes for the
+  // consult we're viewing, so the user does not get a double toast.
   useRealtime((ev) => {
     if (ev.consultationId !== params.id) return;
-    setToast(ev.type === 'parecer.created'
-      ? 'Você recebeu um novo parecer.'
-      : 'A teleconsultoria foi atualizada.');
+    if (user) {
+      const desc = describeEvent(ev, user.role);
+      if (desc) setToast(desc);
+    }
     void load();
   });
 
@@ -280,12 +288,21 @@ export default function ConsultationDetailPage({ params }: { params: { id: strin
       <Snackbar
         open={!!toast}
         autoHideDuration={4000}
-        onClose={() => setToast(null)}
+        onClose={(_, reason) => { if (reason !== 'clickaway') setToast(null); }}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
       >
-        <Alert severity="info" onClose={() => setToast(null)} variant="filled">
-          {toast}
-        </Alert>
+        {toast ? (
+          <Alert
+            severity={toast.severity}
+            icon={toast.icon}
+            onClose={() => setToast(null)}
+            variant="filled"
+            role="status"
+            aria-live="polite"
+          >
+            <strong>{toast.title}</strong> — {toast.message}
+          </Alert>
+        ) : undefined}
       </Snackbar>
     </Stack>
   );

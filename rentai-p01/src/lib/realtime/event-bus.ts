@@ -11,15 +11,53 @@
 //                            PENDENTE consults appear and assigned ones drop
 //                            from the pool without manual refresh.
 // Helpers below make the convention type-safe at the call sites.
-import type { Role } from '@/types/domain';
+import type { Role, Specialty } from '@/types/domain';
 
 type Listener = (event: RealtimeEvent) => void;
 
-export interface RealtimeEvent {
-  type: 'parecer.created' | 'consultation.updated';
-  consultationId: string;
-  at: string;
-}
+// Discriminated by `type`. Each variant carries exactly the payload the UI
+// needs to render a meaningful toast — the publisher knows the cause, so
+// the consumer should not have to infer it from a generic "updated".
+//
+// SOT (UI copy + severity + icon): src/components/realtime/NotificationCenter.tsx.
+// Adding a new variant here is a deliberate UX action — the toast catalog
+// in that component MUST get a matching entry, or the consumer falls back
+// to silent log-and-reload.
+export type RealtimeEvent =
+  | {
+      type: 'consultation.created';
+      consultationId: string;
+      specialty: Specialty;
+      requesterName: string;
+      at: string;
+    }
+  | {
+      type: 'consultation.assigned';
+      consultationId: string;
+      assigneeName: string;
+      at: string;
+    }
+  | {
+      type: 'consultation.cancelled';
+      consultationId: string;
+      actorName: string;
+      at: string;
+    }
+  | {
+      type: 'parecer.created';
+      consultationId: string;
+      authorName: string;
+      at: string;
+    };
+
+export type RealtimeEventType = RealtimeEvent['type'];
+
+export const REALTIME_EVENT_TYPES: readonly RealtimeEventType[] = [
+  'consultation.created',
+  'consultation.assigned',
+  'consultation.cancelled',
+  'parecer.created',
+] as const;
 
 export function roleChannel(role: Role): string {
   return `role:${role}`;

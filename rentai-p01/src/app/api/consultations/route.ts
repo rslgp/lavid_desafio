@@ -5,7 +5,7 @@ import { createConsultation, listConsultationsFor } from '@/lib/repository';
 import { uuid } from '@/lib/db';
 import { promoteStaged, discardAttachment } from '@/lib/uploads';
 import { ERR, toResponse } from '@/lib/errors';
-import { bus, roleChannel } from '@/lib/realtime/event-bus';
+import { notifyConsultationCreated } from '@/lib/realtime/notify';
 
 export const runtime = 'nodejs';
 
@@ -86,12 +86,12 @@ export async function POST(req: NextRequest) {
 
     // BB-017 — fan out to the ESPECIALISTA pool so connected specialists
     // see the new PENDENTE row appear on their dashboard without
-    // refreshing. Per-user routing was the only existing mechanism;
-    // the role channel is the smallest extension that closes the gap.
-    bus.publish(roleChannel('ESPECIALISTA'), {
-      type: 'consultation.updated',
+    // refreshing. Routing policy lives in lib/realtime/notify so changes
+    // to who-gets-notified are a single-file change.
+    notifyConsultationCreated({
       consultationId: consultId,
-      at: new Date().toISOString(),
+      specialty: parsed.data.specialty,
+      requesterName: user.fullName,
     });
 
     return NextResponse.json({ id: consultId }, { status: 201 });

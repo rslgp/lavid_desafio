@@ -3,7 +3,7 @@ import { requireRole } from '@/lib/auth';
 import { parecerSchema } from '@/lib/validation/schemas';
 import { createParecerAndClose, getRequesterIdOf } from '@/lib/repository';
 import { ERR, toResponse } from '@/lib/errors';
-import { bus } from '@/lib/realtime/event-bus';
+import { notifyParecerCreated } from '@/lib/realtime/notify';
 
 export const runtime = 'nodejs';
 
@@ -29,10 +29,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
     const requesterId = getRequesterIdOf(params.id);
     if (requesterId) {
-      bus.publish(requesterId, {
-        type: 'parecer.created',
+      notifyParecerCreated({
         consultationId: params.id,
-        at: new Date().toISOString(),
+        requesterId,
+        authorName: user.fullName,
       });
     }
     return NextResponse.json({ id: parecerId }, { status: 201 });

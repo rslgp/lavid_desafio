@@ -3,12 +3,11 @@ import { requireSession } from '@/lib/auth';
 import { statusPatchSchema } from '@/lib/validation/schemas';
 import {
   getConsultationDetail,
-  getRequesterIdOf,
   transitionStatus,
   TransitionError,
 } from '@/lib/repository';
 import { ERR, toResponse } from '@/lib/errors';
-import { bus } from '@/lib/realtime/event-bus';
+import { notifyConsultationCancelled } from '@/lib/realtime/notify';
 
 export const runtime = 'nodejs';
 
@@ -52,24 +51,14 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       }
       throw e;
     }
-    // Fan out the update to BOTH sides of the consult. The previous version
-    // only notified the requester, so when a SOLICITANTE cancelled an
-    // EM_ANDAMENTO consult, the assigned ESPECIALISTA kept seeing it as
-    // active until they refreshed — and the parecer they were drafting
-    // would silently 409 on submit. Notifying the actor is a no-op the
-    // bus tolerates if they're not subscribed.
-    const requesterId = getRequesterIdOf(params.id);
-    const recipients = new Set<string>();
-    if (requesterId) recipients.add(requesterId);
-    if (detail.assignee?.id) recipients.add(detail.assignee.id);
-    const now = new Date().toISOString();
-    for (const uid of recipients) {
-      bus.publish(uid, {
-        type: 'consultation.updated',
-        consultationId: params.id,
-        at: now,
-      });
-    }
+    // Fan out via the central policy module. Both parties (private) +
+    // ESPECIALISTA pool so an unassigned PENDENTE row drops off everyone.
+    notifyConsultationCancelled({
+      consultationId: params.id,
+      requesterId: detail.requester.id,
+      assigneeId: detail.assignee?.id ?? null,
+      actorName: user.fullName,
+    });
     return NextResponse.json({ ok: true });
   } catch (e) {
     return toResponse(e);
