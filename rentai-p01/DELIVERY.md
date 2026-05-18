@@ -82,7 +82,7 @@ git remote add origin https://github.com/rslgp/lavid_desafio.git
 Conforme [DESAFIO.yaml §entrega](../DESAFIO.yaml):
 
 - **Para:** `selecao.rentai@lavid.ufpb.br`
-- **Assunto:** `Desafio ReNTAI 2026 — P01 — Rafael Leão`
+- **Assunto:** `Desafio ReNTAI 2026 — P01 — Rafael de Souza Leão Gomes Pereira`
 
 **Corpo sugerido:**
 
@@ -93,7 +93,7 @@ Segue minha entrega do Desafio Técnico P01 — Módulo de Teleconsultoria
 com Validação Inteligente de Documentos.
 
 Repositório público:
-  https://github.com/<usuario>/rentai-p01-challenge
+  https://github.com/rslgp/lavid_desafio
 
 Notas de leitura recomendada (em ordem):
   1. README.md             — overview + boot do zero + roteiro de teste
@@ -124,7 +124,6 @@ mudaria em produção.
 
 Atenciosamente,
 Rafael Leão
-<seu-email>
 ```
 
 ---

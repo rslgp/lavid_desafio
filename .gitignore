@@ -16,6 +16,7 @@ Thumbs.db
 **/node_modules/
 **/.next/
 **/out/
+**/LLM_BRAIN/
 
 # App data — anywhere in the tree
 **/data/*.db
